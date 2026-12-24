@@ -355,7 +355,12 @@ impl Server {
             return Ok(modern);
         }
         if status == 401 || status == 403 {
-            return Err(format!("HTTP {status}: the server does not accept the credentials"));
+            let reason = [&reply["error_description"], &reply["error"]["message"], &reply["error"]];
+            let reason = reason.into_iter().find_map(Value::as_str);
+            let reason = reason.map(|r| format!(": {}", one_line(r, 300))).unwrap_or_default();
+            return Err(format!(
+                "HTTP {status}: the server does not accept the credentials{reason}"
+            ));
         }
         let first = Era { legacy: Some(LEGACY.into()), session: None };
         let hello = message(self.id(), "initialize", initialize(), false);

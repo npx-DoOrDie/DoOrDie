@@ -7,6 +7,7 @@ use crate::{sys, ui};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub enum End {
     /// Accepted, or done without evaluation: the report for the user.
@@ -65,6 +66,19 @@ fn bullets(value: &Value) -> String {
     let items = value.as_array().into_iter().flatten();
     let items: Vec<_> = items.map(|item| format!("- {}", text(item))).collect();
     if items.is_empty() { "(none)".into() } else { items.join("\n") }
+}
+
+/// The latest decisions. All of them would fill the evaluator's context in a run without end.
+fn latest_decisions(history: &Value) -> String {
+    const SHOWN: usize = 20;
+    let all = list(history);
+    let hidden = all.len().saturating_sub(SHOWN);
+    let shown = all.iter().skip(hidden).map(|decision| clip(decision, 2000, "").into()).collect();
+    let shown = bullets(&Value::Array(shown));
+    if hidden == 0 {
+        return shown;
+    }
+    format!("({hidden} earlier ones are under \"history\" in state.json of this run)\n{shown}")
 }
 
 /// What the evaluator can build on.
@@ -208,7 +222,16 @@ fn lead(app: &Arc<App>) -> Arc<Handle> {
     handle
 }
 
-fn work(app: &Arc<App>, resumed: bool) -> Res<()> {
+/// Why the lead has to pick up its work again.
+enum Break {
+    None,
+    /// The whole program was restarted.
+    Resumed,
+    /// The lead itself failed; it has its message already.
+    Failed(String),
+}
+
+fn work(app: &Arc<App>, pause: Break) -> Res<()> {
     let handle = lead(app);
     let message = get(app, "message");
     let fresh = !app.transcript(&handle.id).exists();
@@ -229,8 +252,14 @@ fn work(app: &Arc<App>, resumed: bool) -> Res<()> {
     } else {
         fill(&app.config.prompt("continue"), &[("message", &message)])
     };
-    if resumed && !fresh {
-        message = format!("{}\n\n{message}", app.config.prompt("resumed"));
+    match pause {
+        Break::Resumed if !fresh => {
+            message = format!("{}\n\n{message}", app.config.prompt("resumed"));
+        }
+        Break::Failed(error) => {
+            message = fill(&app.config.prompt("recovered"), &[("error", &error)]);
+        }
+        _ => {}
     }
     app.launch(&handle, message, false);
     let (status, report) = app.wait(&handle, None).unwrap_or((Status::Stopped, String::new()));
@@ -253,7 +282,7 @@ fn review(app: &Arc<App>) -> Res<Option<End>> {
             ("round", &round),
             ("task", &text(&state["task"])),
             ("criteria", &bullets(&state["criteria"])),
-            ("history", &bullets(&state["history"])),
+            ("history", &latest_decisions(&state["history"])),
             ("lead", &text(&state["lead"])),
             ("report", &report),
             ("usage", &app.usage_text()),
@@ -293,18 +322,64 @@ fn review(app: &Arc<App>) -> Res<Option<End>> {
     Ok(None)
 }
 
+/// Prepares the next attempt after an error, for runs that must not end. Returns how the lead
+/// goes on.
+fn recover(app: &App, error: String, failures: u32, evaluate: bool) -> Break {
+    // The latest message of a lead may be what breaks it, so it does not get endless attempts.
+    const ATTEMPTS: u32 = 3;
+    let mut next = Break::None;
+    if get(app, "phase") == "work" {
+        if failures.is_multiple_of(ATTEMPTS) {
+            let report = fill(&app.config.prompt("lead_failed"), &[("error", &error)]);
+            if evaluate {
+                let round = lock(&app.state)["round"].as_u64().unwrap_or(0) + 1;
+                set(
+                    app,
+                    json!({"phase": "review", "report": report, "round": round, "message": ""}),
+                );
+            } else {
+                let lead = lock(&app.agents).get(&get(app, "lead_id")).cloned();
+                if let Some(lead) = lead {
+                    app.stop(&lead);
+                }
+                let message = format!("{}\n\n{report}", get(app, "message"));
+                set(app, json!({"lead_id": null, "message": message.trim()}));
+            }
+        } else {
+            next = Break::Failed(error.clone());
+        }
+    }
+    let wait = Duration::from_secs(1 << failures.min(9)).min(Duration::from_secs(300));
+    ui::warn(&format!("{error}; next attempt in {} s", wait.as_secs()));
+    let until = Instant::now() + wait;
+    while Instant::now() < until && !app.halted() {
+        std::thread::sleep(Duration::from_millis(100));
+        app.check_budget();
+    }
+    next
+}
+
 /// Drives the run from wherever its state says it is.
-pub fn run(app: &Arc<App>, evaluate: bool, mut resumed: bool) -> Res<End> {
+pub fn run(app: &Arc<App>, evaluate: bool, resumed: bool) -> Res<End> {
+    let mut pause = if resumed { Break::Resumed } else { Break::None };
+    // Since the lead last finished its work: a review in between does not mean that it can.
+    let mut failures = 0;
     let first = lock(&app.state)["round"].as_u64().unwrap_or(0);
     loop {
         let step = match &*get(app, "phase") {
             "intake" => intake(app),
-            "work" => work(app, std::mem::take(&mut resumed)).map(|()| None),
+            "work" => {
+                let done = work(app, std::mem::replace(&mut pause, Break::None));
+                done.map(|()| {
+                    failures = 0;
+                    None
+                })
+            }
             "review" if !evaluate => {
                 set(app, json!({"phase": "done"}));
                 return Ok(End::Done(get(app, "report")));
             }
-            "review" => review(app).inspect(|_| resumed = false),
+            "review" => review(app).inspect(|_| pause = Break::None),
             other => return Err(format!("this run has already ended ({other})")),
         };
         if let Ok(Some(end)) = step {
@@ -316,7 +391,14 @@ pub fn run(app: &Arc<App>, evaluate: bool, mut resumed: bool) -> Res<End> {
         if let Some(reason) = lock(&app.over_budget).clone() {
             return Ok(End::Unfinished(reason));
         }
-        step?;
+        if let Err(error) = step {
+            if !app.config.forever {
+                return Err(error);
+            }
+            failures += 1;
+            pause = recover(app, error, failures, evaluate);
+            continue;
+        }
         let rounds = lock(&app.state)["round"].as_u64().unwrap_or(0) - first;
         let max = app.config.limit("rounds");
         if max > 0 && rounds >= max && get(app, "phase") == "work" {

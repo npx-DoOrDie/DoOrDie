@@ -20,7 +20,7 @@ MCP servers give agents tools for other services. List them in `.agents/mcp.json
 }
 ```
 
-`${NAME}` takes a value from the environment or `.env`, `${NAME:-default}` has a fallback. Check the result with `npx doordie --list`.
+`${NAME}` takes a value from the environment or `.env`, `${NAME:-default}` has a fallback. Check the result with `npx doordie --list`: it connects to every server and shows the number of tools, or why a server can't be used.
 
 ## Sign in with the browser
 

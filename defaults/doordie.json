@@ -15,6 +15,7 @@
     "retries": 30,
     "request_seconds": 900,
     "context_tokens": 128000,
+    "keep_tokens": 20000,
     "output_chars": 16000,
     "shell_seconds": 120,
     "shell_seconds_max": 600,
@@ -83,11 +84,24 @@
     "undecided": "You ended without a decision. Call the `decide` tool now.",
     "truncated": "Your last message was cut off or empty. Continue in smaller steps.",
     "last_step": "You have used all your steps. Report now: what is done, what is not, and what you would do next.",
+    "recovered": "An error interrupted your work: {{error}}\n\nThe conversation above is intact. Check the current state, then continue. If your last step caused the error, take another way.",
+    "lead_failed": "The lead ended with an error several times in a row and wrote no report. The last error: {{error}}\n\nThe shared notes, the files and the transcripts show how far the work got.",
     "compact": [
-      "Your context is almost full. Write a summary that lets you continue without the conversation above. Include: the goal and constraints, the current state, decisions and their reasons, what failed and why, exact names, paths, IDs, addresses and commands still needed, running background jobs and subagents, and the next steps. Leave out everything else."
+      "Your context is almost full. Write a summary that replaces the conversation above, so that you can continue without it. The task at the very beginning stays. Messages newer than these are kept as well, even though you do not see them here.",
+      "",
+      "Use these headings:",
+      "- Instructions: everything the user or the evaluator asked for after the first message, word for word.",
+      "- State: what exists and works now, and how it was verified.",
+      "- Decisions: with their reasons.",
+      "- Dead ends: what failed and why, so that nobody tries it again.",
+      "- References: exact names, paths, IDs, addresses, URLs and commands that are still needed. For secrets, name only the file or variable that holds them.",
+      "- Running: background jobs and subagents, and what each one is for.",
+      "- Next steps.",
+      "",
+      "If there is an earlier summary above, carry over everything in it that still holds. Report facts only, no guesses. Leave out everything else."
     ],
-    "compacted": "Older messages were removed. Summary of my work so far:\n\n{{summary}}",
-    "go_on": "Continue."
+    "compacted": "Older messages were replaced by this summary of my work so far. They are complete in {{archive}}, to be searched if a detail is missing.\n\n{{summary}}",
+    "go_on": "Continue with the next steps. What the summary lists as done is done: do not repeat it."
   },
   "tools": {
     "shell": {

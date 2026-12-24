@@ -87,6 +87,10 @@ fn serve(mut stream: TcpStream, script: &Script, requests: &Mutex<Vec<Value>>) {
         let body: Value = serde_json::from_slice(&body).unwrap();
         let (status, answer) = if first.contains("/mcp") {
             mcp(&body, session)
+        } else if first.contains("/denied") {
+            let error =
+                json!({"error": "insufficient_scope", "error_description": "Token lacks a scope"});
+            (403, error)
         } else {
             requests.lock().unwrap().push(body.clone());
             let system = body["messages"][0]["content"].as_str().unwrap();
@@ -423,6 +427,69 @@ fn a_full_context_is_summarized() {
 }
 
 #[test]
+fn a_summary_keeps_the_latest_messages() {
+    let shell = |command: &str| call(&[("shell", json!({"command": command}))]);
+    let refuse = |message: &str| (400, json!({"error": {"message": message}}));
+    let world = World::new(
+        "tail",
+        vec![(
+            "alpha",
+            vec![
+                shell("echo FIRST; head -c 9000 /dev/zero | tr '\\0' x"),
+                shell("echo SECOND"),
+                refuse("maximum context length exceeded: 9 tokens"),
+                // The model can't summarize either; the work goes on all the same.
+                refuse("no"),
+                say("end"),
+            ],
+        )],
+    );
+    world.write(".agents/agents/alpha.md", "You are alpha.");
+    check(&world.run("--agent alpha --no-eval Work"), 0, "end\n");
+    let requests = world.requests.lock().unwrap();
+    let summarized = requests[3]["messages"].to_string();
+    assert!(summarized.contains("FIRST") && !summarized.contains("SECOND"));
+    let messages = requests.last().unwrap()["messages"].as_array().unwrap();
+    let roles: Vec<_> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["system", "user", "assistant", "user", "assistant", "tool"]);
+    assert!(messages[2]["content"].as_str().unwrap().contains("alpha-1.full-"));
+    assert!(messages[5]["content"].as_str().unwrap().contains("SECOND"));
+}
+
+#[test]
+fn a_run_forever_survives_errors() {
+    let broken = || (400, json!({"error": {"message": "no"}}));
+    let world = World::new(
+        "forever",
+        vec![
+            (
+                "the evaluator",
+                vec![
+                    (401, json!({"error": {"message": "no key"}})),
+                    decide("replan", "take beta", "beta"),
+                    decide("accept", "ok", ""),
+                ],
+            ),
+            ("alpha", vec![broken(), broken(), broken()]),
+            ("beta", vec![say("the result")]),
+        ],
+    );
+    world.write(".agents/agents/alpha.md", "You are alpha.");
+    world.write(".agents/agents/beta.md", "You are beta.");
+    assert_eq!(world.run("--agent alpha Work").status.code(), Some(1));
+
+    world.then("alpha", vec![broken(), broken(), broken()]);
+    check(&world.run("--forever --agent alpha Work"), 0, "the result\n");
+    assert_eq!(world.asked("An error interrupted your work"), 2);
+    assert_eq!(world.asked("ended with an error several times"), 2);
+    assert_eq!(world.state()["round"], 2);
+
+    // A limit still ends it.
+    world.then("alpha", vec![]);
+    check(&world.run("--forever --max-minutes 0.05 --agent alpha Work"), 4, "");
+}
+
+#[test]
 fn speaks_to_old_mcp_servers_and_obeys_switches() {
     let world = World::new(
         "mcp",
@@ -439,6 +506,37 @@ fn speaks_to_old_mcp_servers_and_obeys_switches() {
     let names: Vec<_> =
         requests[0]["tools"].as_array().unwrap().iter().map(|t| &t["function"]["name"]).collect();
     assert_eq!(names, ["edit", "mcp__calc__add_up"]);
+}
+
+#[test]
+fn lists_whether_mcp_servers_work() {
+    let world = World::new("list", vec![("alpha", vec![say("end")])]);
+    world.write(".agents/agents/alpha.md", "You are alpha.");
+    let servers = json!({"mcpServers": {
+        "calc": {"url": format!("{}/mcp", world.url)},
+        "denied": {"url": format!("{}/denied", world.url), "headers": {"Authorization": "Bearer x"}},
+        "idle": {"url": format!("{}/mcp", world.url), "disabled": true},
+    }});
+    world.write(".agents/mpc.json", &servers.to_string());
+    let output = world.run("--agent alpha --no-eval Work");
+    check(&output, 0, "end\n");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("mpc.json is not used"));
+    let output = world.run("--list");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("mpc.json is not used"));
+
+    std::fs::rename(world.dir.join(".agents/mpc.json"), world.dir.join(".agents/mcp.json"))
+        .unwrap();
+    let output = world.run("--list");
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("is not used"));
+    let list = String::from_utf8_lossy(&output.stdout).to_string();
+    let line = |name: &str| {
+        let line = list.lines().find(|line| line.split_whitespace().nth(1) == Some(name));
+        line.unwrap_or_else(|| panic!("{name} is not in {list}"))
+    };
+    assert!(line("calc").contains("on") && line("calc").contains("2 tools"));
+    assert!(line("denied").contains("bad") && line("denied").contains("HTTP 403"));
+    assert!(line("denied").contains("Token lacks a scope"));
+    assert!(line("idle").contains("off"));
 }
 
 #[test]

@@ -40,6 +40,7 @@ export default defineConfig({
           { text: 'Get started', link: '/guide/start' },
           { text: 'How a run works', link: '/guide/how-it-works' },
           { text: 'Write a good task', link: '/guide/tasks' },
+          { text: 'Long runs', link: '/guide/long-runs' },
           { text: 'Stay safe', link: '/guide/safety' },
         ],
       },

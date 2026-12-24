@@ -21,6 +21,8 @@ const ALIASES: [(&str, &str); 6] = [
 
 pub struct Config {
     pub root: PathBuf,
+    /// Recover from every error instead of ending the run.
+    pub forever: bool,
     settings: Value,
 }
 
@@ -140,7 +142,7 @@ impl Config {
         let mut off = list(&settings["disable"]);
         off.extend_from_slice(disable);
         settings["disable"] = json!(off);
-        Ok(Self { root: root.to_path_buf(), settings })
+        Ok(Self { root: root.to_path_buf(), forever: false, settings })
     }
 
     pub fn get(&self, key: &str) -> &Value {
@@ -149,6 +151,11 @@ impl Config {
 
     pub fn limit(&self, key: &str) -> u64 {
         self.settings["limits"][key].as_f64().unwrap_or(0.0) as u64
+    }
+
+    /// Fractions of a minute count: rounded down to 0 they would mean no limit.
+    pub fn seconds_limit(&self) -> u64 {
+        (self.settings["limits"]["minutes"].as_f64().unwrap_or(0.0) * 60.0).ceil() as u64
     }
 
     pub fn cost_limit(&self) -> f64 {
@@ -325,6 +332,19 @@ impl Config {
                 (name.clone(), server)
             })
             .collect())
+    }
+
+    /// A warning about a file like `mpc.json` that was meant to be `mcp.json`.
+    pub fn misnamed_mcp(&self) -> Option<String> {
+        let path = self.dir("mcp.json");
+        if path.exists() {
+            return None;
+        }
+        let found = read_dir(&self.dir("")).into_iter().find(|file| {
+            file.is_file()
+                && std::fs::read_to_string(file).is_ok_and(|text| text.contains("\"mcpServers\""))
+        })?;
+        Some(format!("{} is not used; MCP servers belong in {}", found.display(), path.display()))
     }
 
     /// Whether `agent` may use a tool of an MCP server.

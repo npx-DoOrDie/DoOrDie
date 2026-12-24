@@ -24,7 +24,7 @@
 
 ## Limits
 
-0 means no limit for the first five.
+0 means no limit for `rounds`, `minutes`, `cost_usd` and `tokens`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -37,7 +37,8 @@
 | `parallel` | 8 | Agents that work at the same time |
 | `retries` | 30 | Attempts after network errors and rate limits |
 | `request_seconds` | 900 | Time for one model request |
-| `context_tokens` | 128000 | Context of the model; at 85 % the agent summarizes |
+| `context_tokens` | 128000 | Context of the model; at 85 % the agent [summarizes](/guide/long-runs#memory). 0: only when the API refuses a request as too long |
+| `keep_tokens` | 20000 | Latest messages that a summary leaves as they are, at most a quarter of the context |
 | `output_chars` | 16000 | Tool output shown to the model; the rest stays in a file |
 | `shell_seconds` | 120 | Time until a command moves to the background |
 | `shell_seconds_max` | 600 | The longest wait an agent can ask for |

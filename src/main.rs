@@ -40,6 +40,8 @@ Options:
       --no-eval          Accept the first report without review (needs --agent)
       --disable PATTERN  Switch something off: tool:view, agent:NAME, skill:NAME,
                          mcp:SERVER, \"mcp:SERVER/delete_*\". Repeatable
+      --forever          Work until the evaluator accepts or rejects: no limit on
+                         rounds, and errors lead to a new attempt
       --max-rounds N     Stop after N rounds (default 50, 0 = no limit)
       --max-cost USD     Stop at this cost, if the API reports it
       --max-minutes N    Stop after this time
@@ -47,7 +49,7 @@ Options:
   -r, --resume           Continue the latest run in this folder
   -C, --dir DIR          Work in this folder
       --init             Write all default files into .agents, to edit them
-      --list             Show agents, skills, tools and MCP servers, on or off
+      --list             Show agents, skills and tools, and test the MCP servers
       --login SERVER     Sign in to an MCP server in the browser
       --logout SERVER    Forget the sign-in
       --show NAME        Print exactly what an agent sends to the model
@@ -70,6 +72,7 @@ struct Options {
     model: Option<String>,
     agent: Option<String>,
     no_eval: bool,
+    forever: bool,
     disable: Vec<String>,
     limits: Vec<(&'static str, f64)>,
     resume: bool,
@@ -107,6 +110,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Res<Options> {
             "-m" | "--model" => options.model = Some(value()?),
             "-a" | "--agent" => options.agent = Some(value()?),
             "--no-eval" => options.no_eval = true,
+            "--forever" => options.forever = true,
             "--disable" => options.disable.push(value()?),
             "--max-rounds" => options.limits.push(("rounds", number(value()?)?)),
             "--max-cost" => options.limits.push(("cost_usd", number(value()?)?)),
@@ -197,7 +201,8 @@ fn build(options: &Options, config: Config, run: PathBuf, state: Value) -> Res<A
 
 fn show_all(config: &Config) -> Res<()> {
     let line = |name: &str, state: &str, about: &str| {
-        println!("  {state:<4} {name:<24} {}", one_line(about, 110));
+        let max = if state == "bad" { 500 } else { 110 };
+        println!("  {state:<4} {name:<24} {}", one_line(about, max));
     };
     println!("Agents");
     for (name, agent) in config.agents() {
@@ -220,18 +225,50 @@ fn show_all(config: &Config) -> Res<()> {
         line(name, state, &text(&tool["description"]));
     }
     println!("MCP servers");
-    for (name, server) in config.mcp()? {
+    if let Some(warning) = config.misnamed_mcp() {
+        ui::warn(&warning);
+    }
+    for (name, server) in check_servers(config)? {
         match server {
-            Ok(server) => {
+            Ok(about) => {
                 let signed_in = oauth::file(&config.dir("auth"), &name).exists();
                 let note = if signed_in { " (signed in)" } else { "" };
-                line(&name, "on", &(mcp::describe(&server) + note));
+                line(&name, "on", &(about + note));
             }
             Err(error) if error == "disabled" => line(&name, "off", ""),
             Err(error) => line(&name, "bad", &error),
         }
     }
     Ok(())
+}
+
+/// Connects to all MCP servers in parallel; returns a description or why one can't be used.
+fn check_servers(config: &Config) -> Res<Vec<(String, Res<String>)>> {
+    let servers = config.mcp()?;
+    let logs = std::env::temp_dir().join(format!("doordie-list-{}", std::process::id()));
+    std::fs::create_dir_all(&logs).map_err(ctx(logs.display()))?;
+    let check = |name: &str, server: Value, log: PathBuf| {
+        let about = mcp::describe(&server);
+        let connected = mcp::Server::connect(name, server, llm::http(), &config.root, log)?;
+        connected.close();
+        Ok(format!("{} tools, {about}", connected.tools.len()))
+    };
+    let checked = std::thread::scope(|scope| {
+        let threads: Vec<_> = servers
+            .into_iter()
+            .enumerate()
+            .map(|(number, (name, server))| {
+                let log = logs.join(format!("{number}.log"));
+                scope.spawn(move || {
+                    let about = server.and_then(|server| check(&name, server, log));
+                    (name, about)
+                })
+            })
+            .collect();
+        threads.into_iter().filter_map(|t| t.join().ok()).collect()
+    });
+    let _ = std::fs::remove_dir_all(logs);
+    Ok(checked)
 }
 
 /// Prints the request an agent would send, without sending it.
@@ -312,6 +349,10 @@ fn start(mut options: Options) -> Res<ExitCode> {
     }
     config::load_env(&root.join(".env"));
     let mut config = Config::load(&root, &options.disable)?;
+    if options.forever {
+        config.forever = true;
+        config.set_limit("rounds", 0.0);
+    }
     for (key, value) in &options.limits {
         config.set_limit(key, *value);
     }
@@ -333,6 +374,9 @@ fn start(mut options: Options) -> Res<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     oauth::set_attended(std::io::stdin().is_terminal() && std::io::stderr().is_terminal());
+    if let Some(warning) = config.misnamed_mcp() {
+        ui::warn(&warning);
+    }
     let runs = config.dir("runs");
     if let Some(name) = &options.show {
         let run = std::env::temp_dir().join(format!("doordie-{}", std::process::id()));

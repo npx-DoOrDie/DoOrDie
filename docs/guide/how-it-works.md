@@ -38,8 +38,10 @@ Two rounds with the same failure are the signal to replan. That is how a run get
 
 ## Long runs
 
-- **Memory.** When a conversation fills the model's context, the agent writes a summary for itself and goes on. Decisions and dead ends are also in shared notes on disk.
+- **Memory.** When a conversation fills the model's context, the agent summarizes the older part and goes on. Decisions and dead ends are also in shared notes on disk.
 - **Failures.** Network errors and rate limits are retried for about 25 minutes. After that the run stops and can be resumed.
 - **Limits.** By default a run ends after 50 rounds. There is no limit on cost or time until you [set one](./tasks#set-a-budget).
+
+[Long runs](./long-runs) explains the details, and how to let a run go on without end.
 
 Every run has its own folder in `.agents/runs` with all conversations, notes and command output.

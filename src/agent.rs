@@ -293,7 +293,7 @@ impl App {
         let over = |limit: u64, used: u64| limit > 0 && used >= limit;
         let reason = if over(self.config.limit("tokens"), input + output) {
             "token"
-        } else if over(self.config.limit("minutes") * 60, seconds) {
+        } else if over(self.config.seconds_limit(), seconds) {
             "time"
         } else if self.config.cost_limit() > 0.0 && cost >= self.config.cost_limit() {
             "cost"
@@ -326,7 +326,7 @@ impl App {
             };
             attempt += 1;
             if attempt > self.config.limit("retries") {
-                return Err(Failure::Fatal(error));
+                return Err(Failure::Retry(error, None));
             }
             let wait = wait.unwrap_or(Duration::from_secs(1 << attempt.min(6)));
             let wait = wait.min(Duration::from_secs(300));
@@ -445,16 +445,27 @@ struct Session {
     messages: Vec<Value>,
     path: PathBuf,
     file: File,
+    /// Size of the next request, as far as known.
     tokens: u64,
+    /// The size right after the last summary; summarizing again at once would gain nothing.
+    base: u64,
+    /// What the model accepts. Shrinks when the API refuses a request as too long.
+    window: u64,
+    /// Tokens of the tool definitions, which are a part of every request.
+    overhead: u64,
+}
+
+fn estimate(messages: &[Value]) -> u64 {
+    messages.iter().map(|message| message.to_string().len() as u64).sum::<u64>() / 4
 }
 
 impl Session {
-    fn open(path: &Path, system: &str) -> Res<Self> {
+    fn open(path: &Path, system: &str, window: u64, overhead: u64) -> Res<Self> {
         let old = std::fs::read_to_string(path).unwrap_or_default();
         let old: Vec<Value> = old.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
         let mut messages = vec![json!({"role": "system", "content": system})];
         messages.extend(repair(old));
-        let tokens = messages.iter().map(|m| m.to_string().len() as u64).sum::<u64>() / 4;
+        let tokens = estimate(&messages) + overhead;
         let mut session = Self {
             messages,
             path: path.to_path_buf(),
@@ -464,6 +475,10 @@ impl Session {
                 .open(path)
                 .map_err(ctx(path.display()))?,
             tokens,
+            base: 0,
+            // 0 means unknown: summarize only when the API refuses a request.
+            window: if window == 0 { 1 << 40 } else { window },
+            overhead,
         };
         session.rewrite()?;
         Ok(session)
@@ -486,7 +501,18 @@ impl Session {
     }
 
     fn say(&mut self, content: String) -> Res<()> {
+        self.tokens += content.len() as u64 / 4;
         self.push(json!({"role": "user", "content": content}))
+    }
+
+    fn is_full(&self) -> bool {
+        self.messages.len() >= 4
+            && self.tokens > (self.window * 85 / 100).max(self.base + self.window / 10)
+    }
+
+    /// The API has refused the conversation, so the window is smaller than assumed.
+    fn shrink(&mut self) {
+        self.window = (self.window.min(self.tokens) * 3 / 4).max(4000);
     }
 }
 
@@ -644,16 +670,18 @@ pub fn request(app: &App, agent: &Agent, tools: &Toolset) -> Value {
 fn work(app: &Arc<App>, me: &Arc<Handle>) -> Res<String> {
     let agent =
         if me.agent == EVALUATOR { app.evaluator.clone() } else { app.config.agent(&me.agent)? };
-    let mut session = Session::open(&app.transcript(&me.id), &agent.prompt)?;
     let tools = Toolset::build(app, &agent, me.depth);
     let base = request(app, &agent, &tools);
+    let window = app.config.limit("context_tokens");
+    let overhead = estimate(&tools.defs);
+    let mut session = Session::open(&app.transcript(&me.id), &agent.prompt, window, overhead)?;
     let max_steps = agent.max_steps.unwrap_or(app.config.limit("steps")).max(1);
     let (mut step, mut stumbles) = (0, 0);
     loop {
         if me.stopping(app) {
             return Err("stopped".into());
         }
-        if session.tokens > app.config.limit("context_tokens") * 85 / 100 {
+        if session.is_full() {
             compact(app, me, &mut session, &base)?;
         }
         step += 1;
@@ -680,6 +708,7 @@ fn work(app: &Arc<App>, me: &Arc<Handle>) -> Res<String> {
             Err(Failure::TooLong(error)) if stumbles < 3 => {
                 stumbles += 1;
                 ui::warn(&format!("{}: {error}", me.id));
+                session.shrink();
                 compact(app, me, &mut session, &base)?;
                 continue;
             }
@@ -958,10 +987,20 @@ fn run_call(
     }
 }
 
+/// Agents and jobs of this run. In a long one, those that ended long ago are only counted.
 pub fn list_all(app: &App) -> String {
+    const ENDED: usize = 30;
     let agents = lock(&app.agents).clone();
-    let mut lines: Vec<String> = agents
-        .values()
+    let changed = |id: &str| std::fs::metadata(app.transcript(id)).and_then(|m| m.modified()).ok();
+    let (mut shown, mut ended): (Vec<_>, Vec<_>) = agents
+        .into_values()
+        .filter(|handle| handle.agent != EVALUATOR || handle.working())
+        .partition(|handle| handle.working());
+    ended.sort_by_key(|handle| std::cmp::Reverse(changed(&handle.id)));
+    let hidden = ended.len().saturating_sub(ENDED);
+    shown.extend(ended.into_iter().take(ENDED));
+    let mut lines: Vec<String> = shown
+        .iter()
         .map(|handle| {
             let inbox = lock(&handle.inbox);
             let parent = handle.parent.as_deref().unwrap_or("nobody");
@@ -973,6 +1012,10 @@ pub fn list_all(app: &App) -> String {
             )
         })
         .collect();
+    if hidden > 0 {
+        let folder = app.run.join("agents");
+        lines.push(format!("- {hidden} more ended earlier, see {}", folder.display()));
+    }
     for job in lock(&app.jobs).iter() {
         let command = one_line(&job.command, 120);
         lines.push(format!("- job {} of {}: {}. {command}", job.id, job.owner, job.status()));
@@ -980,30 +1023,109 @@ pub fn list_all(app: &App) -> String {
     lines.join("\n")
 }
 
-/// Replaces a long conversation by the agent's own summary.
+/// Where the part of a conversation begins that is kept word for word: as many of the latest
+/// messages as fit into `keep` tokens. Tool results are never separated from their calls.
+fn recent(messages: &[Value], keep: u64) -> usize {
+    let (mut start, mut size) = (messages.len(), 0);
+    for index in (3..messages.len()).rev() {
+        size += estimate(&messages[index..=index]);
+        if size > keep {
+            break;
+        }
+        if messages[index]["role"] != "tool" {
+            start = index;
+        }
+    }
+    start
+}
+
+/// Shortens tool traffic, and with a small `max` everything else as well.
+fn shorten(messages: &mut [Value], max: usize) {
+    for message in messages {
+        let limit = if message["role"] == "tool" { max } else { max * 10 };
+        if message["content"].is_string() {
+            message["content"] = json!(clip(&text(&message["content"]), limit, ""));
+        }
+        let calls = message.get_mut("tool_calls").and_then(Value::as_array_mut);
+        for call in calls.into_iter().flatten() {
+            let args = text(&call["function"]["arguments"]);
+            if args.len() > max {
+                let short = json!({"shortened": clip(&args, max, "")});
+                call["function"]["arguments"] = json!(short.to_string());
+            }
+        }
+    }
+}
+
+/// Stands in for a summary when the model can't write one: the beginning and the end of what
+/// was said and done.
+fn digest(messages: &[Value]) -> String {
+    let mut lines = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
+        // The first one may be an earlier summary.
+        let max = if index == 0 { 4000 } else { 300 };
+        let content = text(&message["content"]);
+        if !content.trim().is_empty() {
+            lines.push(format!("{}: {}", text(&message["role"]), clip(content.trim(), max, "")));
+        }
+        for call in message["tool_calls"].as_array().into_iter().flatten() {
+            let call = &call["function"];
+            let args = one_line(&text(&call["arguments"]), 200);
+            lines.push(format!("call: {} {args}", text(&call["name"])));
+        }
+    }
+    clip(&lines.join("\n"), 12_000, "")
+}
+
+/// Makes room in a full conversation. The system prompt, the task and the latest messages stay as
+/// they are; the agent's own summary replaces everything between, earlier summaries included.
 fn compact(app: &Arc<App>, me: &Handle, session: &mut Session, base: &Value) -> Res<()> {
     if session.messages.len() < 4 {
         return Err("the task alone does not fit into the context of the model".into());
     }
     ui::status(&format!("{} summarizes its context", me.id));
+    let keep = app.config.limit("keep_tokens").min(session.window / 4);
+    let start = recent(&session.messages, keep);
+    let summary = match summarize(app, me, &session.messages[..start], base)? {
+        Ok(summary) => summary,
+        Err(error) => {
+            ui::warn(&format!("{}: no summary, going on with excerpts: {error}", me.id));
+            digest(&session.messages[2..start])
+        }
+    };
+    // The full conversation stays available for the agent, the evaluator and people.
+    let archive = format!("{}.full-{}.jsonl", me.id, app.next_number());
+    let archive = session.path.with_file_name(archive);
+    std::fs::copy(&session.path, &archive).map_err(ctx(archive.display()))?;
+    let values = [("archive", &*archive.display().to_string()), ("summary", &summary)];
+    let summary = fill(&app.config.prompt("compacted"), &values);
+    let latest = session.messages.split_off(start);
+    session.messages.truncate(2);
+    session.messages.push(json!({"role": "assistant", "content": summary}));
+    // Some models insist on alternating roles.
+    if latest.first().is_none_or(|message| message["role"] != "user") {
+        session.messages.push(json!({"role": "user", "content": app.config.prompt("go_on")}));
+    }
+    session.messages.extend(latest);
+    session.tokens = estimate(&session.messages) + session.overhead;
+    session.base = session.tokens;
+    session.rewrite()
+}
+
+/// Lets the agent summarize a conversation. The inner error means that this model can't do it,
+/// the outer one that it is not the time to try: the API is down or the agent was stopped.
+fn summarize(app: &Arc<App>, me: &Handle, messages: &[Value], base: &Value) -> Res<Res<String>> {
     let mut error = String::new();
     for max in [4000, 600, 100] {
-        let mut messages = session.messages.clone();
-        for message in messages.iter_mut().skip(2) {
-            if message["role"] == "tool" {
-                message["content"] = json!(clip(&text(&message["content"]), max, ""));
+        let mut messages = messages.to_vec();
+        shorten(&mut messages[2..], max);
+        let prompt = app.config.prompt("compact");
+        match messages.last_mut() {
+            Some(last) if last["role"] == "user" => {
+                last["content"] = json!(format!("{}\n\n{prompt}", text(&last["content"])));
             }
-            for call in
-                message.get_mut("tool_calls").and_then(Value::as_array_mut).into_iter().flatten()
-            {
-                let args = text(&call["function"]["arguments"]);
-                if args.len() > max {
-                    let short = json!({"shortened": clip(&args, max, "")});
-                    call["function"]["arguments"] = json!(short.to_string());
-                }
-            }
+            _ => messages.push(json!({"role": "user", "content": prompt})),
         }
-        messages.push(json!({"role": "user", "content": app.config.prompt("compact")}));
         let mut body = base.clone();
         body["messages"] = json!(messages);
         if body.get("tools").is_some() {
@@ -1012,28 +1134,17 @@ fn compact(app: &Arc<App>, me: &Handle, session: &mut Session, base: &Value) -> 
         match app.chat(me, body) {
             Ok(reply) => {
                 let summary = text(&reply.message["content"]);
-                if summary.trim().is_empty() {
-                    error = "the model returned an empty summary".into();
-                    continue;
+                if !summary.trim().is_empty() {
+                    return Ok(Ok(summary));
                 }
-                // The full conversation stays available for people and for the evaluator.
-                let archive = format!("{}.full-{}.jsonl", me.id, app.next_number());
-                let _ = std::fs::copy(&session.path, session.path.with_file_name(archive));
-                let summary = fill(&app.config.prompt("compacted"), &[("summary", &summary)]);
-                session.messages.truncate(2);
-                session.messages.push(json!({"role": "assistant", "content": summary}));
-                session
-                    .messages
-                    .push(json!({"role": "user", "content": app.config.prompt("go_on")}));
-                session.tokens =
-                    session.messages.iter().map(|m| m.to_string().len() as u64).sum::<u64>() / 4;
-                return session.rewrite();
+                error = "the model returned an empty summary".into();
             }
             Err(Failure::TooLong(text)) => error = text,
+            Err(Failure::Fatal(text)) if !me.stopping(app) => return Ok(Err(text)),
             Err(failure) => return Err(failure.to_string()),
         }
     }
-    Err(error)
+    Ok(Err(error))
 }
 
 #[cfg(test)]
@@ -1051,6 +1162,44 @@ mod tests {
         let roles: Vec<_> = repaired.iter().map(|m| m["role"].as_str().unwrap()).collect();
         assert_eq!(roles, ["user", "assistant", "tool", "tool"]);
         assert_eq!(repaired[3]["tool_call_id"], "2");
+    }
+
+    #[test]
+    fn keeps_the_latest_messages_with_whole_tool_calls() {
+        let message = |role: &str, size: usize| json!({"role": role, "content": "x".repeat(size)});
+        let messages = [
+            message("system", 9),
+            message("user", 9),
+            message("assistant", 4000),
+            message("tool", 4000),
+            message("assistant", 400),
+            message("tool", 4000),
+            message("tool", 400),
+            message("assistant", 400),
+            message("tool", 400),
+        ];
+        assert_eq!(recent(&messages, 0), 9);
+        // The call of message 8 does not fit any more.
+        assert_eq!(recent(&messages, 150), 9);
+        assert_eq!(recent(&messages, 300), 7);
+        // Message 6 would fit, but not the other result of the same call.
+        assert_eq!(recent(&messages, 400), 7);
+        assert_eq!(recent(&messages, 1500), 4);
+        // Something is always left to summarize.
+        assert_eq!(recent(&messages, 1_000_000), 4);
+        assert_eq!(recent(&messages[..2], 1_000_000), 2);
+    }
+
+    #[test]
+    fn digests_a_conversation_without_a_model() {
+        let digest = digest(&[
+            json!({"role": "assistant", "content": "earlier summary"}),
+            json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "1", "function": {"name": "shell", "arguments": "{\"command\":\"ls\"}"}}]}),
+            json!({"role": "tool", "tool_call_id": "1", "content": "y".repeat(5000)}),
+        ]);
+        assert!(digest.starts_with("assistant: earlier summary\ncall: shell {"));
+        assert!(digest.len() < 700);
     }
 
     #[test]
