@@ -1,7 +1,7 @@
 // Writes the animated SVG files in docs/public: `npm run animations`.
 //
 // They work as plain images, on GitHub too: no scripts, no fonts to load. Each exists for light
-// and dark pages. Readers who prefer reduced motion see the last frame.
+// and dark pages. Readers who prefer reduced motion see one telling frame.
 
 import { writeFileSync } from 'node:fs'
 import { goal, pulse, rounds, task, teams, toPath, verdicts } from './story.mjs'
@@ -213,7 +213,77 @@ function team(c) {
   return page(c, W, H, 'The lead keeps working while two subagents and a background job run in parallel and report when they are done', k.style(), out)
 }
 
-for (const [name, draw] of Object.entries({ story, loop, team })) {
+/** Docker: the agents reach one folder and nothing else of the disk. */
+function sandbox(c) {
+  const [W, H] = [880, 460]
+  const k = clock(18, 12.5)
+  const text = (x, y, content, cls = '', size = 18) => `<text x="${x}" y="${y}" font-size="${size}" class="${cls}">${content}</text>`
+  let out = grid(c, 0, 72, W, 316)
+
+  // The command appears word by word.
+  let x = 28
+  const words = ['$', 'docker', 'run', '--rm', '-it', '-v', '.:/work', 'richage/doordie', 'YOUR', 'TASK']
+  words.forEach((word, i) => {
+    const kind = i === 0 ? 'soft' : word === '.:/work' ? 'live b' : word.includes('/') ? 'b' : ''
+    out += `<g class="${k.show(i ? 0.2 + i * 0.13 : 0, undefined, 0.05)}"><text x="${x}" y="45" font-size="21" class="mono ${kind}" textLength="${(word.length * 12.6).toFixed(1)}">${word}</text></g>`
+    x += (word.length + 1) * 12.6
+  })
+
+  // The computer on the left: files that stay private, and the one folder that is shared.
+  out += text(28, 106, 'Your computer', 'soft', 17)
+  out += `<rect x="28" y="120" width="270" height="108" rx="10" fill="${c.chip}" stroke="${c.strong}" stroke-width="2"/>`
+  out += text(46, 150, 'Everything else', 'b', 19) + text(46, 178, 'Documents, photos,', 'soft', 17) + text(46, 201, 'keys, other projects', 'soft', 17)
+  const folder = (left, title, cls) => `<rect x="${left}" y="258" width="270" height="112" rx="10" fill="${c.chip}" stroke="${c.live}" stroke-width="2.5"/>${text(left + 18, 288, title, cls, 19)}`
+  out += folder(28, 'This folder', 'b')
+
+  // The container on the right. With --rm it is gone at the end.
+  const [open, close] = [1.8, 14]
+  const [wall, right] = [534, 852]
+  out += `<g class="${k.show(open, close, 0.4)}"><rect x="${wall}" y="88" width="${right - wall}" height="292" rx="16" fill="${c.paper}" stroke="${c.ink}" stroke-width="3"/>${text(wall + 24, 120, 'Container', 'b', 20)}${folder(wall + 24, '/work', 'mono b')}`
+  out += `<path d="M298 314H${wall + 24}" stroke="${c.live}" stroke-width="12" opacity=".28"/><path d="M298 314H${wall + 24}" stroke="${c.live}" stroke-width="2.5" stroke-dasharray="3 6"/></g>`
+
+  // An agent tries to leave twice. The wall holds.
+  const hits = [8.2, 9.8]
+  const dots = [[wall + 70, c.die, 12], [wall + 160, c.live, 11], [wall + 215, c.live, 11], [wall + 270, c.live, 11]]
+  dots.forEach(([left, color, r], i) => {
+    const steps = [[open + 0.6 + i * 0.12, 'transform:translate(0,0)']]
+    if (i) {
+      // The others carry their files to the folder.
+      const t = 3 + i * 1.3
+      steps.push([t, 'transform:translate(0,0)'], [t + 0.5, 'transform:translate(0,62px)'], [t + 0.7, 'transform:translate(0,62px)'], [t + 1.2, 'transform:translate(0,0)'])
+    } else {
+      hits.forEach((t) => steps.push([t - 0.4, 'transform:translate(0,0)'], [t, `transform:translate(${wall - left + r + 2}px,0)`], [t + 0.35, 'transform:translate(0,0)']))
+    }
+    out += `<g class="${k.show(open + 0.4 + i * 0.12, close, 0.2)}"><g transform="translate(${left} 180)"><g class="${k.frames(steps)}"><circle r="${r}" fill="${color}"/></g></g></g>`
+  })
+  hits.forEach((t) => {
+    out += `<g class="${k.show(t, t + 0.3, 0.12)}"><path d="M${wall} 142V218" stroke="${c.die}" stroke-width="9" stroke-linecap="round"/></g>`
+  })
+
+  // Every file shows up on both sides, because it is the same folder.
+  const files = ['app/', 'tests/', 'report.md']
+  let shift = 18
+  files.forEach((name, i) => {
+    const t = 3 + (i + 1) * 1.3 + 0.55
+    const chip = (left) => `<rect x="${left}" y="308" width="${name.length * 9.6 + 14}" height="34" rx="6" fill="${c.live}" opacity=".18"/><text x="${left + 7}" y="331" font-size="16" class="mono" textLength="${(name.length * 9.6).toFixed(1)}">${name}</text>`
+    out += `<g class="${k.show(t + 0.3)}">${chip(28 + shift)}</g><g class="${k.show(t, close)}">${chip(wall + 24 + shift)}</g>`
+    shift += name.length * 9.6 + 22
+  })
+
+  const captions = [
+    [0, 2.6, 'One command, nothing to install but Docker.', ''],
+    [2.8, 7.4, 'The agents work in a container. They share one folder with you.', ''],
+    [7.6, 11, 'The rest of your disk is out of reach.', 'die b'],
+    [11.2, 13.8, 'Still open to them: the internet, and all that is in the folder.', ''],
+    [14.2, 18, 'The container is gone. The result stays.', 'live b'],
+  ]
+  captions.forEach(([from, to, line, cls]) => {
+    out += `<g class="${k.show(from, to >= 18 ? undefined : to, 0.2)}">${text(28, 432, line, cls, 23)}</g>`
+  })
+  return page(c, W, H, 'Agents in a Docker container share one folder with your computer and cannot reach the rest of the disk; the result stays when the container is gone', k.style(), out)
+}
+
+for (const [name, draw] of Object.entries({ story, loop, team, sandbox })) {
   for (const [theme, colors] of Object.entries(themes)) {
     writeFileSync(new URL(`../public/${name}-${theme}.svg`, import.meta.url), draw(colors))
   }

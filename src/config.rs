@@ -21,8 +21,8 @@ const ALIASES: [(&str, &str); 6] = [
 
 pub struct Config {
     pub root: PathBuf,
-    /// Recover from every error instead of ending the run.
-    pub forever: bool,
+    /// End the run when the lead or the evaluator fails, instead of trying again.
+    pub stop_on_error: bool,
     settings: Value,
 }
 
@@ -142,7 +142,7 @@ impl Config {
         let mut off = list(&settings["disable"]);
         off.extend_from_slice(disable);
         settings["disable"] = json!(off);
-        Ok(Self { root: root.to_path_buf(), forever: false, settings })
+        Ok(Self { root: root.to_path_buf(), stop_on_error: false, settings })
     }
 
     pub fn get(&self, key: &str) -> &Value {

@@ -28,7 +28,7 @@
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `rounds` | 50 | Rounds until the run stops |
+| `rounds` | 0 | Rounds until the run stops |
 | `minutes` | 0 | Time |
 | `cost_usd` | 0 | Cost, if the API reports it |
 | `tokens` | 0 | Input and output tokens |

@@ -7,6 +7,7 @@ use crate::{sys, ui};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 pub enum End {
@@ -322,8 +323,7 @@ fn review(app: &Arc<App>) -> Res<Option<End>> {
     Ok(None)
 }
 
-/// Prepares the next attempt after an error, for runs that must not end. Returns how the lead
-/// goes on.
+/// Prepares the next attempt after an error. Returns how the lead goes on.
 fn recover(app: &App, error: String, failures: u32, evaluate: bool) -> Break {
     // The latest message of a lead may be what breaks it, so it does not get endless attempts.
     const ATTEMPTS: u32 = 3;
@@ -392,7 +392,8 @@ pub fn run(app: &Arc<App>, evaluate: bool, resumed: bool) -> Res<End> {
             return Ok(End::Unfinished(reason));
         }
         if let Err(error) = step {
-            if !app.config.forever {
+            // Without a single answer the settings are probably wrong, and waiting won't help.
+            if app.config.stop_on_error || !app.answered.load(Ordering::Relaxed) {
                 return Err(error);
             }
             failures += 1;

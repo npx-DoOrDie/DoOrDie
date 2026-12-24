@@ -2,28 +2,22 @@
 
 A run can take days. This page is about what keeps it going, and how to watch it.
 
-## Run without end
+## When a run ends
 
-By default a run stops after 50 rounds: all agents and their background jobs end, and the exit code is 4. Nothing is lost. `--resume` goes on with the same memory and allows another 50 rounds.
-
-To go on without stopping:
-
-```sh
-npx doordie --forever --max-cost 20 YOUR TASK
-```
-
-`--forever` removes the limit on rounds and recovers from errors. The run ends only when
+A run goes on until
 
 - the evaluator accepts the result,
 - the evaluator rejects the task, because it is proven impossible or only you can remove an obstacle,
 - a limit that you have set is reached, or
 - you stop it.
 
+In the last two cases all agents and their background jobs end, and the exit code is 4. Nothing is lost: `--resume` goes on with the same memory.
+
 ::: warning
-Without a limit, a run without end can cost without end. Set `--max-cost`, or `--max-tokens` if the API does not report costs, and use an API key with a spending limit.
+Without a limit, a run can cost without end. [Set a budget](./tasks#set-a-budget) with `--max-cost`, or with `--max-tokens` if the API does not report costs, and use an API key with a spending limit.
 :::
 
-Give `--forever` again when you resume. Options are not stored.
+Options are not stored, so give them again when you resume.
 
 ## Errors
 
@@ -33,9 +27,12 @@ Give `--forever` again when you resume. Options are not stored.
 | A tool fails | The agent gets the error and decides |
 | A subagent fails | The agent that started it gets the error and decides |
 | The conversation is too long | The agent summarizes it, see below |
-| The lead or the evaluator fails | The run stops with exit code 1 and can be resumed |
+| The lead or the evaluator fails | The step starts again after 2 seconds, then 4, then 8, up to 5 minutes |
+| The model has not answered once since the start | The run stops with exit code 1, because the key, the address or the model name is probably wrong |
 
-With `--forever` the last case is different. The failed step starts again after 2 seconds, then 4, then 8, up to 5 minutes. So the run outlives an outage or an empty account, once you have topped it up. After every third failure of the lead in a row, the evaluator looks at what happened and can replace it.
+So a run outlives an outage or an empty account, once you have topped it up. After every third failure of the lead in a row, the evaluator looks at what happened and can replace it.
+
+With `--stop-on-error` the run stops when the lead or the evaluator fails, for example in a script that should not wait. It can be resumed.
 
 Changes to `.env` take effect only after a restart: stop the run and resume it.
 
@@ -58,8 +55,7 @@ Set `context_tokens` in the [settings](/reference/settings#limits) to the real c
 ## Run it in the background
 
 ```sh
-docker run -dit --init --name doordie -v "$PWD:/work" ghcr.io/npx-doordie/doordie \
-  --forever --max-cost 20 YOUR TASK
+docker run -dit --name doordie -v .:/work richage/doordie --max-cost 20 YOUR TASK
 ```
 
 | To | Run |

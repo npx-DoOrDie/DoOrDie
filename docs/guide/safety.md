@@ -10,16 +10,24 @@ Text from the internet can contain instructions meant for the agent. No prompt p
 
 ## Run it in a container
 
+<Animation name="sandbox" alt="Agents in a Docker container share one folder with your computer and cannot reach the rest of the disk; the result stays when the container is gone" :width="880" :height="460" />
+
 ```sh
-docker run --rm -it --init -v "$PWD:/work" ghcr.io/npx-doordie/doordie YOUR TASK
+docker run --rm -it -v .:/work richage/doordie YOUR TASK
 ```
 
-The container sees the folder you mount and nothing else of your disk. It still has network access and your `.env`.
+| Part | Meaning |
+| --- | --- |
+| `--rm` | Remove the container at the end; your folder stays |
+| `-it` | Show colors and let you type messages to the lead |
+| `-v .:/work` | Share this folder, and only this one. Docker before version 23 needs `-v "$PWD:/work"` |
 
-The image is plain Alpine with one program added, about 5 MB. Agents install what they need with `apk`. MCP servers that start with `npx` need Node first, so build a small image for them:
+The container sees the folder you mount and nothing else of your disk. Inside this folder agents can change and delete everything, so do not start it in your home folder. They still have the network and your `.env`.
+
+The same image is at `ghcr.io/npx-doordie/doordie`. It is plain Alpine with one program added, about 5 MB. Agents install what they need with `apk`. MCP servers that start with `npx` need Node first, so build a small image for them:
 
 ```dockerfile
-FROM ghcr.io/npx-doordie/doordie
+FROM richage/doordie
 RUN apk add --no-cache nodejs npm
 ```
 

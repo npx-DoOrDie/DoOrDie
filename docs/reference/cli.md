@@ -15,11 +15,11 @@ Options come before the task. Everything after the first word of the task belong
 | `-a`, `--agent NAME` | Skip the intake and give the task to this agent |
 | `--no-eval` | Accept the first report without review, only with `--agent` |
 | `--disable PATTERN` | [Switch something off](./settings#switch-things-off), repeatable |
-| `--forever` | [Work until the evaluator accepts or rejects](/guide/long-runs#run-without-end): no limit on rounds, and errors lead to a new attempt |
-| `--max-rounds N` | Stop after N rounds, 50 by default, 0 for no limit |
+| `--max-rounds N` | Stop after N rounds; without it, or with 0, there is no limit |
 | `--max-cost USD` | Stop at this cost, if the API reports it |
 | `--max-minutes N` | Stop after this time |
 | `--max-tokens N` | Stop after this many tokens |
+| `--stop-on-error` | Stop when the lead or the evaluator fails, instead of [trying again](/guide/long-runs#errors) |
 | `-r`, `--resume` | Continue the latest run in this folder |
 | `-C`, `--dir DIR` | Work in this folder |
 | `--init` | Write all default files into `.agents`, to edit them |

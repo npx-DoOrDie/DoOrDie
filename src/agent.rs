@@ -39,6 +39,8 @@ pub struct App {
     pub counter: AtomicUsize,
     pub over_budget: Mutex<Option<String>>,
     pub closing: AtomicBool,
+    /// Whether the model has answered since the program started, so that key and model are right.
+    pub answered: AtomicBool,
     pub servers: Mutex<HashMap<String, (Value, Slot)>>,
 }
 
@@ -314,6 +316,7 @@ impl App {
                 .ok_or(Failure::Fatal("stopped".into()))?;
             let (error, wait) = match result {
                 Ok(reply) => {
+                    self.answered.store(true, Ordering::Relaxed);
                     let mut state = lock(&self.state);
                     let usage = &mut state["usage"];
                     usage["input"] = json!(usage["input"].as_u64().unwrap_or(0) + reply.input);

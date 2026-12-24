@@ -18,7 +18,14 @@ The model must support tool calls. A stronger model needs fewer rounds; the eval
 
 ## 2. Start
 
+Go to the folder where the agents should work:
+
 ::: code-group
+
+```sh [Docker]
+docker run --rm -it -v .:/work richage/doordie \
+  Write a changelog from the git history and check every link in it
+```
 
 ```sh [npx]
 npx doordie Write a changelog from the git history and check every link in it
@@ -26,11 +33,6 @@ npx doordie Write a changelog from the git history and check every link in it
 
 ```sh [uvx]
 uvx doordie Write a changelog from the git history and check every link in it
-```
-
-```sh [Docker]
-docker run --rm -it --init -v "$PWD:/work" ghcr.io/npx-doordie/doordie \
-  Write a changelog from the git history and check every link in it
 ```
 
 ```sh [Cargo]
@@ -43,12 +45,14 @@ doordie Write a changelog from the git history and check every link in it
 The name is all lowercase. The task needs no quotes, unless it contains characters that your shell interprets, such as `'`, `$`, `&` or `?`.
 
 ::: warning
-Agents run shell commands with your rights and do not ask first. [Use Docker](./safety) unless you trust the task, the model and the MCP servers.
+Agents run shell commands and do not ask first. In Docker they reach only this folder and the network. Without it they have all your rights, so [use Docker](./safety) unless you trust the task, the model and the MCP servers.
 :::
+
+The other pages write `npx doordie` for short. With Docker, put `docker run --rm -it -v .:/work richage/doordie` in its place.
 
 ## 3. Leave
 
-The evaluator first prints when it will call the task done. From then on you can watch or go. The result is printed to standard output, everything else to standard error, so this works:
+The evaluator first prints when it will call the task done. From then on you can watch or go. The run ends when the evaluator accepts the result, however long that takes, so [set a budget](./tasks#set-a-budget) before you leave. The result is printed to standard output, everything else to standard error, so this works:
 
 ```sh
 npx doordie Summarize the open issues of this repository > summary.md

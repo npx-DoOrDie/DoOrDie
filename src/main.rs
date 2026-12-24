@@ -40,12 +40,12 @@ Options:
       --no-eval          Accept the first report without review (needs --agent)
       --disable PATTERN  Switch something off: tool:view, agent:NAME, skill:NAME,
                          mcp:SERVER, \"mcp:SERVER/delete_*\". Repeatable
-      --forever          Work until the evaluator accepts or rejects: no limit on
-                         rounds, and errors lead to a new attempt
-      --max-rounds N     Stop after N rounds (default 50, 0 = no limit)
+      --max-rounds N     Stop after N rounds
       --max-cost USD     Stop at this cost, if the API reports it
       --max-minutes N    Stop after this time
       --max-tokens N     Stop after this many tokens
+      --stop-on-error    Stop when the lead or the evaluator fails, instead of
+                         trying again
   -r, --resume           Continue the latest run in this folder
   -C, --dir DIR          Work in this folder
       --init             Write all default files into .agents, to edit them
@@ -72,7 +72,7 @@ struct Options {
     model: Option<String>,
     agent: Option<String>,
     no_eval: bool,
-    forever: bool,
+    stop_on_error: bool,
     disable: Vec<String>,
     limits: Vec<(&'static str, f64)>,
     resume: bool,
@@ -110,7 +110,9 @@ fn parse(args: impl IntoIterator<Item = String>) -> Res<Options> {
             "-m" | "--model" => options.model = Some(value()?),
             "-a" | "--agent" => options.agent = Some(value()?),
             "--no-eval" => options.no_eval = true,
-            "--forever" => options.forever = true,
+            "--stop-on-error" => options.stop_on_error = true,
+            // The default since 0.3, except that it also overrules the settings.
+            "--forever" => options.limits.push(("rounds", 0.0)),
             "--disable" => options.disable.push(value()?),
             "--max-rounds" => options.limits.push(("rounds", number(value()?)?)),
             "--max-cost" => options.limits.push(("cost_usd", number(value()?)?)),
@@ -192,6 +194,7 @@ fn build(options: &Options, config: Config, run: PathBuf, state: Value) -> Res<A
         counter: AtomicUsize::new(state["counter"].as_u64().unwrap_or(0) as usize),
         over_budget: Mutex::default(),
         closing: AtomicBool::new(false),
+        answered: AtomicBool::new(false),
         servers: Mutex::default(),
         config,
         run,
@@ -349,10 +352,7 @@ fn start(mut options: Options) -> Res<ExitCode> {
     }
     config::load_env(&root.join(".env"));
     let mut config = Config::load(&root, &options.disable)?;
-    if options.forever {
-        config.forever = true;
-        config.set_limit("rounds", 0.0);
-    }
+    config.stop_on_error = options.stop_on_error;
     for (key, value) in &options.limits {
         config.set_limit(key, *value);
     }
@@ -433,6 +433,11 @@ fn start(mut options: Options) -> Res<ExitCode> {
         lock(&app.state)["phase"] = next.into();
     }
     app.save();
+    let limits = app.config.get("limits");
+    let limited = |key: &str| limits[key].as_f64().unwrap_or(0.0) > 0.0;
+    if !["rounds", "minutes", "cost_usd", "tokens"].into_iter().any(limited) {
+        ui::status("No limit is set, so this can take long and cost a lot. Ctrl+C stops it");
+    }
     sys::catch_interrupts();
     listen(&app);
 

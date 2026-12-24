@@ -5,9 +5,9 @@ import Animation from './Animation.vue'
 import Run from './Run.vue'
 
 const ways = [
+  ['Docker', 'docker run --rm -it -v .:/work richage/doordie YOUR TASK'],
   ['npx', 'npx doordie YOUR TASK'],
   ['uvx', 'uvx doordie YOUR TASK'],
-  ['Docker', 'docker run --rm -it --init -v "$PWD:/work" ghcr.io/npx-doordie/doordie YOUR TASK'],
   ['Cargo', 'cargo install doordie'],
 ]
 const way = ref(0)
@@ -49,6 +49,15 @@ async function copy() {
         <a :href="withBase('/guide/how-it-works')">How a run works</a>
       </div>
       <Animation name="loop" alt="The evaluator briefs a team, checks its report, and sends it back or replaces it until the result is accepted" :width="880" :height="420" />
+    </section>
+
+    <section class="split">
+      <div>
+        <h2>It stays in its box</h2>
+        <p>With Docker, the agents get one folder and nothing else of your disk. When they are done, the container is gone and the result is in your folder.</p>
+        <a :href="withBase('/guide/safety')">Stay safe</a>
+      </div>
+      <Animation name="sandbox" alt="Agents in a Docker container share one folder with your computer and cannot reach the rest of the disk; the result stays when the container is gone" :width="880" :height="460" />
     </section>
 
     <section class="split files">

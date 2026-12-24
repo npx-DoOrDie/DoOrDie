@@ -457,36 +457,35 @@ fn a_summary_keeps_the_latest_messages() {
 }
 
 #[test]
-fn a_run_forever_survives_errors() {
+fn a_run_survives_errors() {
     let broken = || (400, json!({"error": {"message": "no"}}));
-    let world = World::new(
-        "forever",
-        vec![
-            (
-                "the evaluator",
-                vec![
-                    (401, json!({"error": {"message": "no key"}})),
-                    decide("replan", "take beta", "beta"),
-                    decide("accept", "ok", ""),
-                ],
-            ),
-            ("alpha", vec![broken(), broken(), broken()]),
-            ("beta", vec![say("the result")]),
-        ],
-    );
+    let echo = || call(&[("shell", json!({"command": "echo x"}))]);
+    let world = World::new("errors", vec![("alpha", vec![broken()])]);
     world.write(".agents/agents/alpha.md", "You are alpha.");
     world.write(".agents/agents/beta.md", "You are beta.");
+    // The model has never answered: a wrong key or name must not wait for ever.
     assert_eq!(world.run("--agent alpha Work").status.code(), Some(1));
+    world.then("alpha", vec![echo(), broken()]);
+    assert_eq!(world.run("--stop-on-error --agent alpha Work").status.code(), Some(1));
 
-    world.then("alpha", vec![broken(), broken(), broken()]);
-    check(&world.run("--forever --agent alpha Work"), 0, "the result\n");
+    world.then("alpha", vec![echo(), broken(), broken(), broken()]);
+    world.then("beta", vec![say("the result")]);
+    world.then(
+        "the evaluator",
+        vec![
+            (401, json!({"error": {"message": "no key"}})),
+            decide("replan", "take beta", "beta"),
+            decide("accept", "ok", ""),
+        ],
+    );
+    check(&world.run("--agent alpha Work"), 0, "the result\n");
     assert_eq!(world.asked("An error interrupted your work"), 2);
     assert_eq!(world.asked("ended with an error several times"), 2);
     assert_eq!(world.state()["round"], 2);
 
     // A limit still ends it.
-    world.then("alpha", vec![]);
-    check(&world.run("--forever --max-minutes 0.05 --agent alpha Work"), 4, "");
+    world.then("alpha", vec![echo()]);
+    check(&world.run("--max-minutes 0.05 --agent alpha Work"), 4, "");
 }
 
 #[test]
