@@ -27,8 +27,9 @@ jobs:
         include:
           - { name: linux-amd64, os: ubuntu-latest }
           - { name: linux-arm64, os: ubuntu-24.04-arm }
-          - { name: macos-amd64, os: macos-latest, target: x86_64-apple-darwin }
-          - { name: macos-arm64, os: macos-latest, target: aarch64-apple-darwin }
+          # The Intel runners are far less busy than the ARM ones, and can build for both.
+          - { name: macos-amd64, os: macos-26-intel, target: x86_64-apple-darwin }
+          - { name: macos-arm64, os: macos-26-intel, target: aarch64-apple-darwin }
           - { name: windows-amd64, os: windows-latest, target: x86_64-pc-windows-msvc }
           - { name: windows-arm64, os: windows-11-arm, target: aarch64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
@@ -53,8 +54,11 @@ jobs:
         if: runner.os != 'Linux'
         run: scripts/build.sh "$TARGET" "dist/$NAME/doordie${{ runner.os == 'Windows' && '.exe' || '' }}"
       - name: It starts
-        if: matrix.name != 'macos-amd64'
+        if: matrix.name != 'macos-arm64'
         run: '"dist/$NAME/doordie" --version'
+      - name: The signature that Apple silicon requires is valid
+        if: matrix.name == 'macos-arm64'
+        run: codesign --verify --strict "dist/$NAME/doordie"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bin-${{ matrix.name }}
