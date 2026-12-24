@@ -1,0 +1,219 @@
+{
+  "model": "",
+  "vision_model": "",
+  "request": {},
+  "shell": [],
+  "disable": [],
+  "limits": {
+    "rounds": 50,
+    "steps": 300,
+    "minutes": 0,
+    "cost_usd": 0,
+    "tokens": 0,
+    "depth": 3,
+    "parallel": 8,
+    "retries": 30,
+    "request_seconds": 900,
+    "context_tokens": 128000,
+    "output_chars": 16000,
+    "shell_seconds": 120,
+    "shell_seconds_max": 600,
+    "shell_output_mb": 100
+  },
+  "prompts": {
+    "environment": [
+      "<environment>",
+      "Date: {{date}}",
+      "System: {{system}}",
+      "Working directory: {{cwd}}",
+      "Shared notes: {{notes}}",
+      "Variables from .env, already set in the shell: {{env}}",
+      "</environment>"
+    ],
+    "intake": [
+      "Intake of a new task.",
+      "",
+      "<task>",
+      "{{task}}",
+      "</task>",
+      "",
+      "Already available:",
+      "{{catalog}}"
+    ],
+    "start": [
+      "You lead the work on this task. Nobody will answer questions, so make sensible assumptions and carry it through to the end.",
+      "",
+      "<task>",
+      "{{task}}",
+      "</task>",
+      "",
+      "An independent evaluator will verify each of these criteria:",
+      "{{criteria}}",
+      "",
+      "Brief from the evaluator:",
+      "{{brief}}",
+      "",
+      "Write decisions, results and dead ends into the shared notes; they outlive your memory. Verify your own work before you finish. Your last message ends the round: make it the report for the person who gave the task, with the result they asked for and where to find it. State plainly what is not done. Only that person reads the report and the logs, so secrets the task asks for belong in it."
+    ],
+    "review": [
+      "Review of round {{round}}.",
+      "",
+      "<task>",
+      "{{task}}",
+      "</task>",
+      "",
+      "Acceptance criteria:",
+      "{{criteria}}",
+      "",
+      "Earlier decisions:",
+      "{{history}}",
+      "",
+      "Report of the lead \"{{lead}}\", not verified:",
+      "<report>",
+      "{{report}}",
+      "</report>",
+      "",
+      "Budget used: {{usage}}. Transcripts of all agents: {{transcripts}}",
+      "",
+      "Already available:",
+      "{{catalog}}"
+    ],
+    "continue": "The evaluator did not accept the result yet:\n\n{{message}}\n\nContinue, then report again.",
+    "resumed": "The run was interrupted and has just been resumed. Background jobs and subagents were stopped. Check the current state, then continue.",
+    "undecided": "You ended without a decision. Call the `decide` tool now.",
+    "truncated": "Your last message was cut off or empty. Continue in smaller steps.",
+    "last_step": "You have used all your steps. Report now: what is done, what is not, and what you would do next.",
+    "compact": [
+      "Your context is almost full. Write a summary that lets you continue without the conversation above. Include: the goal and constraints, the current state, decisions and their reasons, what failed and why, exact names, paths, IDs, addresses and commands still needed, running background jobs and subagents, and the next steps. Leave out everything else."
+    ],
+    "compacted": "Older messages were removed. Summary of my work so far:\n\n{{summary}}",
+    "go_on": "Continue."
+  },
+  "tools": {
+    "shell": {
+      "description": [
+        "Run a command in {{shell}} on {{system}}. It starts in the working directory with no input available. Use it for everything: reading and searching files, programs, network requests, installing what is missing.",
+        "A command still running after `seconds` moves to the background by itself; you get a message when it ends. So never sleep to wait for something: start a background loop that exits when the condition is met (for example `until check; do sleep 60; done`) and go on working."
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "command": {"type": "string"},
+          "mode": {
+            "type": "string",
+            "enum": ["wait", "background", "detached"],
+            "description": "wait (default): return the output. background: return at once and report when it ends; stopped at the end of the run. detached: keeps running after the run, for services that must stay up."
+          },
+          "seconds": {"type": "integer", "description": "How long to wait, {{shell_seconds}} by default, at most {{shell_seconds_max}}."}
+        },
+        "required": ["command"]
+      }
+    },
+    "edit": {
+      "description": "Replace an exact piece of text in a file. `old` must occur exactly once, so include enough surrounding lines, unless `all` is true. Without `old`, the file is created or overwritten with `new`.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string"},
+          "old": {"type": "string"},
+          "new": {"type": "string"},
+          "all": {"type": "boolean"}
+        },
+        "required": ["path", "new"]
+      }
+    },
+    "view": {
+      "description": "Ask a question about an image, audio or video file, for example a screenshot you made. Returns the answer as text.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string", "description": "File path, or the URL of an image"},
+          "question": {"type": "string"}
+        },
+        "required": ["path", "question"]
+      }
+    },
+    "skill": {
+      "description": "Load the instructions of a skill before you work on something it covers.\n{{skills}}",
+      "parameters": {
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+        "required": ["name"]
+      }
+    },
+    "agent_start": {
+      "description": [
+        "Give a task to a subagent. It sees only its own system prompt and your `task`, so include all context it needs and say what to report.",
+        "By default this returns the report. Several calls in one message run in parallel. With `background` you continue at once and get the report as a message later.",
+        "Agents:",
+        "{{agents}}",
+        "You can also create .agents/agents/NAME.md and start it."
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "agent": {"type": "string"},
+          "task": {"type": "string"},
+          "background": {"type": "boolean"}
+        },
+        "required": ["agent", "task"]
+      }
+    },
+    "agent_send": {
+      "description": "Send a message to an agent by ID. A working agent reads it at its next step. A finished or stopped subagent of yours continues in the background with its memory intact. Use the ID \"parent\" to tell the agent that started you something before you finish.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "message": {"type": "string"}
+        },
+        "required": ["id", "message"]
+      }
+    },
+    "agent_wait": {
+      "description": "Wait until a subagent or background job reports or a message arrives. Use it only when there is nothing useful left to do meanwhile.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "seconds": {"type": "integer", "description": "At most {{shell_seconds_max}}, which is the default."}
+        }
+      }
+    },
+    "agent_stop": {
+      "description": "Stop a subagent of yours, its own subagents and their background jobs. `agent_send` can wake it up again.",
+      "parameters": {
+        "type": "object",
+        "properties": {"id": {"type": "string"}},
+        "required": ["id"]
+      }
+    },
+    "agent_list": {
+      "description": "List all agents and background jobs of this run with their state.",
+      "parameters": {"type": "object", "properties": {}}
+    },
+    "decide": {
+      "description": "Record your decision. This ends your turn.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "decision": {
+            "type": "string",
+            "enum": ["start", "accept", "continue", "replan", "reject"],
+            "description": "At intake: start or reject. At review: accept, continue, replan or reject."
+          },
+          "message": {
+            "type": "string",
+            "description": "start, replan: the brief for the lead. continue: what failed and what to do next. accept: the evidence for each criterion. reject: the reason and what is needed."
+          },
+          "lead": {"type": "string", "description": "start, replan: name of the agent that leads the work."},
+          "criteria": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "start: the acceptance criteria, each with the way to check it."
+          }
+        },
+        "required": ["decision", "message"]
+      }
+    }
+  }
+}

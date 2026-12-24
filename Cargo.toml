@@ -1,0 +1,32 @@
+[package]
+name = "doordie"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Do or die: an autonomous agent that works until an independent evaluator accepts the result"
+license = "MIT"
+repository = "https://github.com/npx-DoOrDie/DoOrDie"
+homepage = "https://npx-doordie.github.io/DoOrDie/"
+documentation = "https://npx-doordie.github.io/DoOrDie/"
+readme = "README.md"
+keywords = ["agent", "ai", "mcp", "cli", "autonomous"]
+categories = ["command-line-utilities"]
+include = ["/src", "/defaults", "/README.md", "/LICENSE"]
+
+[dependencies]
+serde_json = "1.0.157"
+
+# The system TLS stack halves the binary; Linux has none to rely on in a static build.
+[target.'cfg(any(windows, target_vendor = "apple"))'.dependencies]
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls-no-default"] }
+
+[target.'cfg(not(any(windows, target_vendor = "apple")))'.dependencies]
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

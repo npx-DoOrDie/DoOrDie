@@ -1,0 +1,90 @@
+/* Light pages look like the paper of an ECG, dark pages like its monitor. */
+:root {
+  --paper: #fff9f8;
+  --grid: #f9e6e3;
+  --grid-line: #f3cfca;
+  --grid-strong: #efc4bf;
+  --die: #c92f45;
+  --live: #0b7a5e;
+  --vp-font-family-base: 'Archivo Variable', system-ui, sans-serif;
+  --vp-font-family-mono: 'Martian Mono Variable', ui-monospace, Menlo, Consolas, monospace;
+  --vp-c-bg: #ffffff;
+  --vp-c-bg-alt: #fff9f8;
+  --vp-c-bg-elv: #ffffff;
+  --vp-c-bg-soft: #fff4f2;
+  --vp-c-text-1: #1d2433;
+  --vp-c-text-2: #535b6c;
+  --vp-c-text-3: #6d7586;
+  --vp-c-divider: #f0dbd8;
+  --vp-c-gutter: #f0dbd8;
+  --vp-c-brand-1: #b3243a;
+  --vp-c-brand-2: #c92f45;
+  --vp-c-brand-3: #c92f45;
+  --vp-c-brand-soft: rgba(201, 47, 69, 0.1);
+  --vp-code-color: var(--vp-c-text-1);
+  --vp-code-bg: #f9ebe9;
+  --vp-code-font-size: 0.82em;
+  --vp-code-block-bg: var(--paper);
+}
+.dark {
+  --paper: #111827;
+  --grid: #1b2538;
+  --grid-line: #26334b;
+  --grid-strong: #2c3a54;
+  --die: #ff7d72;
+  --live: #5fe0b1;
+  --vp-c-bg: #0c1220;
+  --vp-c-bg-alt: #111827;
+  --vp-c-bg-elv: #162033;
+  --vp-c-bg-soft: #162033;
+  --vp-c-text-1: #eef1f7;
+  --vp-c-text-2: #aab3c4;
+  --vp-c-text-3: #8791a5;
+  --vp-c-divider: #243048;
+  --vp-c-gutter: #080d18;
+  --vp-c-brand-1: #ff9289;
+  --vp-c-brand-2: #ff7d72;
+  --vp-c-brand-3: #c92f45;
+  --vp-c-brand-soft: rgba(255, 125, 114, 0.15);
+  --vp-code-bg: #1d2940;
+}
+
+/* The grid of the strip: small squares, and a stronger line every fifth. */
+.strip,
+.vp-doc div[class*='language-'] {
+  background-image:
+    linear-gradient(var(--grid-strong) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-strong) 1px, transparent 1px),
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 40px 40px, 40px 40px, 8px 8px, 8px 8px;
+}
+.vp-doc div[class*='language-'] {
+  border: 1px solid var(--grid-strong);
+  /* Only the edge shows paper; code stays on a plain ground. */
+  background-size: 100% 0, 0 100%, 8px 8px, 8px 8px;
+  padding-left: 14px;
+}
+.vp-doc div[class*='language-'] pre { background: var(--paper); }
+.vp-code-group .tabs { background: var(--paper); }
+
+.vp-doc h1, .vp-doc h2, .vp-doc h3 { font-stretch: 114%; letter-spacing: -0.02em; }
+.vp-doc h1 { font-size: 42px; font-weight: 820; line-height: 1.08; }
+.vp-doc h2 { font-weight: 760; border-top: 0; padding-top: 16px; }
+.vp-doc p, .vp-doc li { text-wrap: pretty; }
+.vp-doc a { text-underline-offset: 4px; }
+.VPNavBarTitle .title { font-weight: 800; font-stretch: 114%; letter-spacing: -0.02em; }
+
+/* The current page has a pulse. */
+.VPSidebarItem.is-link .item { position: relative; }
+.VPSidebarItem.is-active > .item::before {
+  content: '';
+  position: absolute;
+  top: 9px;
+  left: -26px;
+  width: 20px;
+  height: 14px;
+  background: var(--die);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 14'%3E%3Cpath d='M0 9h6l3-7 4 11 2-4h5' fill='none' stroke='%23000' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat;
+}
+.VPSidebarItem.is-active > .item .text { font-weight: 700; }

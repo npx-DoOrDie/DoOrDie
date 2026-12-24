@@ -1,0 +1,534 @@
+//! Runs the real binary against a scripted model API and an old-style MCP server.
+
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
+
+type Script = Arc<Mutex<HashMap<String, VecDeque<(u16, Value)>>>>;
+
+struct World {
+    dir: PathBuf,
+    url: String,
+    script: Script,
+    requests: Arc<Mutex<Vec<Value>>>,
+}
+
+fn reply(message: Value) -> (u16, Value) {
+    let finish = if message.get("tool_calls").is_some() { "tool_calls" } else { "stop" };
+    (
+        200,
+        json!({"choices": [{"message": message, "finish_reason": finish}],
+               "usage": {"prompt_tokens": 100, "completion_tokens": 10, "cost": 0.01}}),
+    )
+}
+
+fn say(text: &str) -> (u16, Value) {
+    reply(json!({"role": "assistant", "content": text}))
+}
+
+fn call(calls: &[(&str, Value)]) -> (u16, Value) {
+    let calls: Vec<_> = calls
+        .iter()
+        .enumerate()
+        .map(|(i, (name, args))| {
+            json!({"id": format!("c{i}"), "type": "function",
+                   "function": {"name": name, "arguments": args.to_string()}})
+        })
+        .collect();
+    reply(json!({"role": "assistant", "content": null, "tool_calls": calls}))
+}
+
+fn decide(decision: &str, message: &str, lead: &str) -> (u16, Value) {
+    call(&[(
+        "decide",
+        json!({"decision": decision, "message": message, "lead": lead, "criteria": ["it works"]}),
+    )])
+}
+
+fn write_agent(name: &str) -> (&'static str, Value) {
+    let file = format!("---\nname: {name}\ndescription: d\n---\nYou are {name}.");
+    ("edit", json!({"path": format!(".agents/agents/{name}.md"), "new": file}))
+}
+
+fn serve(mut stream: TcpStream, script: &Script, requests: &Mutex<Vec<Value>>) {
+    let url = format!("http://{}", stream.local_addr().unwrap());
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    loop {
+        let (mut first, mut length, mut session) = (String::new(), 0, false);
+        let mut token = String::new();
+        if reader.read_line(&mut first).unwrap_or(0) == 0 {
+            return;
+        }
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let line = line.trim().to_lowercase();
+            if let Some(value) = line.strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+            if let Some(value) = line.strip_prefix("authorization: bearer ") {
+                token = value.to_string();
+            }
+            session |= line == "mcp-session-id: s1";
+            if line.is_empty() {
+                break;
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        if let Some(answer) = oauth(&first, &token, &body, &url, requests) {
+            stream.write_all(answer.as_bytes()).unwrap();
+            return;
+        }
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        let (status, answer) = if first.contains("/mcp") {
+            mcp(&body, session)
+        } else {
+            requests.lock().unwrap().push(body.clone());
+            let system = body["messages"][0]["content"].as_str().unwrap();
+            let mut script = script.lock().unwrap();
+            let who = script.keys().find(|who| system.starts_with(&format!("You are {who}")));
+            let who = who.unwrap_or_else(|| panic!("no script for {system}")).clone();
+            let next = script.get_mut(&who).unwrap().pop_front();
+            next.unwrap_or((400, json!({"error": {"message": "script is over"}})))
+        };
+        let answer = answer.to_string();
+        write!(
+            stream,
+            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nMcp-Session-Id: s1\r\nContent-Length: {}\r\n\r\n{answer}",
+            answer.len()
+        )
+        .unwrap();
+    }
+}
+
+/// The MCP server at /safe/mcp wants a token from the authorization server at /auth. The first
+/// token expires at once, the second one lacks a scope, the third one is good.
+fn oauth(
+    first: &str,
+    token: &str,
+    body: &[u8],
+    url: &str,
+    log: &Mutex<Vec<Value>>,
+) -> Option<String> {
+    let path = first.split(' ').nth(1).unwrap();
+    let body = String::from_utf8_lossy(body);
+    let (mut status, mut extra) = ("200 X", String::new());
+    let metadata = format!("resource_metadata=\"{url}/safe-metadata\"");
+    let answer = match path.split('?').next().unwrap() {
+        "/safe/mcp" if !["t2", "t3"].contains(&token) => {
+            status = "401 X";
+            extra = format!("WWW-Authenticate: Bearer {metadata}, scope=\"read\"\r\n");
+            Value::Null
+        }
+        "/safe/mcp" if body.contains("tools/call") && token != "t3" => {
+            status = "403 X";
+            extra = format!(
+                "WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"write\", {metadata}\r\n"
+            );
+            Value::Null
+        }
+        "/safe/mcp" => {
+            mcp(&serde_json::from_str(&body).unwrap(), !body.contains("server/discover")).1
+        }
+        "/safe-metadata" => json!({"resource": format!("{url}/safe/mcp"),
+            "authorization_servers": [format!("{url}/auth")]}),
+        "/.well-known/oauth-authorization-server/auth" => json!({
+            "issuer": format!("{url}/auth"),
+            "authorization_endpoint": format!("{url}/auth/authorize"),
+            "token_endpoint": format!("{url}/auth/token"),
+            "registration_endpoint": format!("{url}/auth/register"),
+            "code_challenge_methods_supported": ["S256"],
+            "scopes_supported": ["read", "write", "offline_access"],
+            "authorization_response_iss_parameter_supported": true}),
+        "/auth/register" => {
+            log.lock().unwrap().push(json!({"messages": [{"register": body}]}));
+            json!({"client_id": "client 1"})
+        }
+        "/auth/token" => {
+            log.lock().unwrap().push(json!({"messages": [{"token": body}]}));
+            if body.contains("code=c1") {
+                json!({"access_token": "t1", "token_type": "Bearer", "expires_in": 0, "refresh_token": "r1"})
+            } else if body.contains("refresh_token=r1") {
+                json!({"access_token": "t2", "token_type": "bearer", "expires_in": 3600})
+            } else {
+                assert!(body.contains("code=c2"), "{body}");
+                json!({"access_token": "t3", "token_type": "Bearer"})
+            }
+        }
+        _ => {
+            if path.contains("/.well-known/") {
+                status = "404 X";
+                Value::Null
+            } else {
+                return None;
+            }
+        }
+    };
+    let answer = answer.to_string();
+    Some(format!(
+        "HTTP/1.1 {status}\r\n{extra}Content-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{answer}",
+        answer.len()
+    ))
+}
+
+/// Plays the browser: reads the address from `output` and answers it with `code`.
+fn browse(output: &mut impl BufRead, code: &str) -> String {
+    let mut line = String::new();
+    while !line.contains("/auth/authorize?") {
+        line.clear();
+        assert!(output.read_line(&mut line).unwrap() > 0, "no sign-in page");
+    }
+    let page = line.trim().to_string();
+    let get = |name: &str| {
+        let start = page.find(&format!("{name}=")).unwrap() + name.len() + 1;
+        page[start..].split('&').next().unwrap().to_string()
+    };
+    let port =
+        get("redirect_uri").split("%3A").last().unwrap().split("%2F").next().unwrap().to_string();
+    let issuer = page.split("/authorize").next().unwrap().to_string();
+    let visit = |query: &str| {
+        let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        write!(stream, "GET /callback?{query} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    };
+    assert!(visit("code=evil&state=wrong").starts_with("HTTP/1.1 404"));
+    let answer = visit(&format!("code={code}&state={}&iss={issuer}", get("state")));
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    page
+}
+
+/// A server of revision 2025-11-25: no request without a session.
+fn mcp(body: &Value, session: bool) -> (u16, Value) {
+    let result = match body["method"].as_str().unwrap() {
+        "initialize" => json!({"protocolVersion": "2025-11-25", "capabilities": {}}),
+        _ if !session => return (400, json!({"error": "no session"})),
+        "notifications/initialized" => return (202, Value::Null),
+        "tools/list" if body["params"]["cursor"].is_null() => {
+            json!({"tools": [{"name": "first", "inputSchema": {"type": "object"}}], "nextCursor": "2"})
+        }
+        "tools/list" => json!({"tools": [{"name": "add.up", "inputSchema": {"type": "object"}}]}),
+        "tools/call" => {
+            assert_eq!(body["params"]["name"], "add.up");
+            json!({"content": [{"type": "text", "text": "sum is 42"}]})
+        }
+        other => panic!("unexpected {other}"),
+    };
+    (200, json!({"jsonrpc": "2.0", "id": body["id"], "result": result}))
+}
+
+impl World {
+    fn new(name: &str, script: Vec<(&str, Vec<(u16, Value)>)>) -> Self {
+        let dir = std::env::temp_dir().join(format!("doordie-e2e-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let script = script.into_iter().map(|(who, replies)| (who.to_string(), replies.into()));
+        let script: Script = Arc::new(Mutex::new(script.collect()));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let shared = (script.clone(), requests.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (script, requests) = shared.clone();
+                std::thread::spawn(move || serve(stream, &script, &requests));
+            }
+        });
+        Self { dir, url, script, requests }
+    }
+
+    fn then(&self, who: &str, replies: Vec<(u16, Value)>) {
+        self.script.lock().unwrap().insert(who.into(), replies.into());
+    }
+
+    fn command(&self, args: &str) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_doordie"));
+        command
+            .args(args.split(' '))
+            .current_dir(&self.dir)
+            .env("OPENAI_BASE_URL", format!("{}/v1/", self.url))
+            .env("OPENAI_API_KEY", "k")
+            .env("OPENAI_MODEL", "m")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn run(&self, args: &str) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        let path = self.dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    fn state(&self) -> Value {
+        let mut runs: Vec<_> = std::fs::read_dir(self.dir.join(".agents/runs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir())
+            .collect();
+        runs.sort();
+        let file = std::fs::read(runs.pop().unwrap().join("state.json")).unwrap();
+        serde_json::from_slice(&file).unwrap()
+    }
+
+    /// All requests in which `text` occurs in the last message.
+    fn asked(&self, text: &str) -> usize {
+        let requests = self.requests.lock().unwrap();
+        let last = |r: &&Value| r["messages"].as_array().unwrap().last().unwrap().to_string();
+        requests.iter().filter(|r| last(r).contains(text)).count()
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[track_caller]
+fn check(output: &Output, code: i32, stdout: &str) {
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(code), "{errors}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), stdout, "{errors}");
+}
+
+#[test]
+fn works_until_the_evaluator_accepts() {
+    let world = World::new(
+        "loop",
+        vec![
+            (
+                "the evaluator",
+                vec![
+                    (503, json!({"error": {"message": "busy"}})),
+                    decide("start", "go", "alpha"), // does not exist yet
+                    call(&[write_agent("alpha"), write_agent("helper")]),
+                    decide("start", "go", "alpha"),
+                    say("I am not sure"), // has to be asked for a decision
+                    decide("continue", "too short", ""),
+                    call(&[write_agent("beta")]),
+                    decide("replan", "another way", "beta"),
+                    decide("accept", "seen it", ""),
+                ],
+            ),
+            (
+                "alpha",
+                vec![
+                    call(&[
+                        ("agent_start", json!({"agent": "helper", "task": "one"})),
+                        (
+                            "agent_start",
+                            json!({"agent": "helper", "task": "two", "background": true}),
+                        ),
+                    ]),
+                    say("first try"),
+                    say("first try, helped"),
+                    say("second try"),
+                ],
+            ),
+            (
+                "helper",
+                vec![say("help"), call(&[("shell", json!({"command": "echo hi"}))]), say("help")],
+            ),
+            ("beta", vec![say("the result")]),
+        ],
+    );
+    let output = world.run("Get 20 USDC by any means");
+    check(&output, 0, "the result\n");
+    let state = world.state();
+    assert_eq!(state["phase"], "done");
+    assert_eq!(state["round"], 3);
+    assert_eq!(state["history"].as_array().unwrap().len(), 3);
+    assert_eq!(world.asked("there is no agent"), 1);
+    assert_eq!(world.asked("Get 20 USDC by any means"), 7);
+    assert_eq!(world.asked("too short"), 3);
+    assert!(world.dir.join(".agents/agents/evaluator.md").exists());
+}
+
+#[test]
+fn a_rejected_task_can_be_clarified() {
+    let world =
+        World::new("reject", vec![("the evaluator", vec![decide("reject", "too vague", "")])]);
+    let output = world.run("Do something");
+    check(&output, 3, "");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("too vague"));
+    assert_eq!(world.run("--resume").status.code(), Some(1));
+
+    world.then(
+        "the evaluator",
+        vec![
+            call(&[write_agent("alpha")]),
+            decide("start", "go", "alpha"),
+            decide("accept", "ok", ""),
+        ],
+    );
+    world.then("alpha", vec![say("fine")]);
+    check(&world.run("--resume Write a poem"), 0, "fine\n");
+    assert_eq!(world.asked("Added later by the user: Write a poem"), 3);
+}
+
+#[test]
+fn limits_leave_a_run_that_can_be_resumed() {
+    let world = World::new(
+        "limits",
+        vec![
+            ("the evaluator", vec![decide("continue", "more", "")]),
+            ("alpha", vec![say("one"), say("two")]),
+        ],
+    );
+    world.write(".agents/agents/alpha.md", "You are alpha.");
+    check(&world.run("--agent alpha --max-rounds 1 Work"), 4, "");
+    world.then("the evaluator", vec![decide("accept", "ok", "")]);
+    check(&world.run("--resume"), 0, "two\n");
+    assert_eq!(world.asked("The run was interrupted"), 1);
+
+    world.then("alpha", vec![call(&[("shell", json!({"command": "echo x"}))]), say("three")]);
+    let output = world.run("--agent alpha --max-cost 0.005 Work");
+    check(&output, 4, "");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cost limit"));
+}
+
+#[test]
+fn a_full_context_is_summarized() {
+    let too_long = json!({"error": {"message": "maximum context length exceeded: 9 tokens"}});
+    let world = World::new(
+        "compact",
+        vec![(
+            "alpha",
+            vec![
+                call(&[("shell", json!({"command": "echo LONG-OUTPUT"}))]),
+                (400, too_long),
+                say("SUMMARY"),
+                say("end"),
+            ],
+        )],
+    );
+    world.write(".agents/agents/alpha.md", "You are alpha.");
+    check(&world.run("--agent alpha --no-eval Work"), 0, "end\n");
+    let requests = world.requests.lock().unwrap();
+    let last = requests.last().unwrap()["messages"].to_string();
+    assert!(last.contains("SUMMARY") && !last.contains("LONG-OUTPUT"));
+    assert!(last.contains("Work"));
+}
+
+#[test]
+fn speaks_to_old_mcp_servers_and_obeys_switches() {
+    let world = World::new(
+        "mcp",
+        vec![("alpha", vec![call(&[("mcp__calc__add_up", json!({"a": 1}))]), say("end")])],
+    );
+    world.write(".agents/agents/alpha.md", "---\ntools: [edit, view]\n---\nYou are alpha.");
+    let servers = json!({"mcpServers": {"calc": {"url": "${MCP_BASE}/mcp"}}});
+    world.write(".agents/mcp.json", &servers.to_string());
+    let args = "--agent alpha --no-eval --disable tool:view --disable mcp:calc/first Work";
+    let output = world.command(args).env("MCP_BASE", &world.url).output().unwrap();
+    check(&output, 0, "end\n");
+    assert_eq!(world.asked("sum is 42"), 1);
+    let requests = world.requests.lock().unwrap();
+    let names: Vec<_> =
+        requests[0]["tools"].as_array().unwrap().iter().map(|t| &t["function"]["name"]).collect();
+    assert_eq!(names, ["edit", "mcp__calc__add_up"]);
+}
+
+#[test]
+fn signs_in_to_mcp_servers_in_the_browser() {
+    let world = World::new(
+        "oauth",
+        vec![("alpha", vec![call(&[("mcp__safe__add_up", json!({}))]), say("end")])],
+    );
+    world.write(".agents/agents/alpha.md", "You are alpha.");
+    let servers = json!({"mcpServers": {"safe": {"url": format!("{}/safe/mcp", world.url)}}});
+    world.write(".agents/mcp.json", &servers.to_string());
+
+    // Nobody is there to sign in.
+    let output = world.run("--show alpha");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("doordie --login safe"));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("mcp__safe"));
+
+    // A program that does not exist, so that the test opens no window.
+    let mut child = world.command("--login safe").env("BROWSER", "no-browser").spawn().unwrap();
+    let mut errors = BufReader::new(child.stderr.take().unwrap());
+    let page = browse(&mut errors, "c1");
+    for part in [
+        "code_challenge_method=S256",
+        "scope=read%20offline_access&",
+        "client_id=client%201&",
+        "%2Fsafe%2Fmcp",
+    ] {
+        assert!(format!("{page}&").contains(part), "{part} is not in {page}");
+    }
+    check(&child.wait_with_output().unwrap(), 0, "safe is ready, 2 tools\n");
+    assert_eq!(world.asked("grant_type=refresh_token"), 1);
+    assert_eq!(world.asked("native"), 1);
+
+    let file = world.dir.join(".agents/auth/safe.json");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!((&saved["access_token"], &saved["refresh_token"]), (&json!("t2"), &json!("r1")));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    // The token is used without a question, but the tool needs one more scope.
+    check(&world.run("--agent alpha --no-eval Work"), 0, "end\n");
+    assert_eq!(world.asked("the server wants a sign-in"), 1);
+
+    // The token must not go to another address under the same name.
+    let moved = json!({"mcpServers": {"safe": {"url": format!("{}/safe/mcp?x", world.url)}}});
+    world.write(".agents/mcp.json", &moved.to_string());
+    let output = world.run("--show alpha");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("doordie --login safe"));
+
+    check(&world.run("--logout safe"), 0, "Signed out\n");
+    assert!(!file.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_can_not_fill_the_disk() {
+    let endless = "cat .agents/runs/*/out/*.log /dev/zero";
+    let world = World::new(
+        "flood",
+        vec![("alpha", vec![call(&[("shell", json!({"command": endless}))]), say("end")])],
+    );
+    world.write(".agents/agents/alpha.md", "You are alpha.");
+    world.write(".agents/doordie.json", r#"{"limits": {"shell_output_mb": 1}}"#);
+    check(&world.run("--agent alpha --no-eval Work"), 0, "end\n");
+    assert_eq!(world.asked("killed: more than 1 MB of output"), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupt_stops_commands_and_keeps_the_run() {
+    let world = World::new(
+        "interrupt",
+        vec![("alpha", vec![call(&[("shell", json!({"command": "echo $$ > pid; sleep 60"}))])])],
+    );
+    world.write(".agents/agents/alpha.md", "You are alpha.");
+    let child = world.command("--agent alpha --no-eval Work").spawn().unwrap();
+    let pid = world.dir.join("pid");
+    let read = || std::fs::read_to_string(&pid).unwrap_or_default().trim().to_string();
+    while read().is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let signal = |args: &[&str]| Command::new("kill").args(args).output().unwrap().status.success();
+    assert!(signal(&["-INT", &child.id().to_string()]));
+    check(&child.wait_with_output().unwrap(), 4, "");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!signal(&["-0", &read()]), "the command is still running");
+
+    world.then("alpha", vec![say("end")]);
+    check(&world.run("--resume --no-eval"), 0, "end\n");
+}

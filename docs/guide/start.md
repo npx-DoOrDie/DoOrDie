@@ -1,0 +1,68 @@
+# Get started
+
+You need an API key for a model. Everything else comes with `doordie`.
+
+<Animation name="story" alt="Simulated run: six rounds and three teams of agents until the wallet holds 20 USDC" :width="880" :height="500" />
+
+## 1. Choose a model
+
+Any OpenAI-compatible API works. Put it into a `.env` file in the folder where the agents should work, or set the same variables in your environment:
+
+```sh
+OPENAI_BASE_URL=https://openrouter.ai/api/v1
+OPENAI_API_KEY=...
+OPENAI_MODEL=...
+```
+
+The model must support tool calls. A stronger model needs fewer rounds; the evaluator profits the most, and it [can have its own](./agents#fields).
+
+## 2. Start
+
+::: code-group
+
+```sh [npx]
+npx doordie Write a changelog from the git history and check every link in it
+```
+
+```sh [uvx]
+uvx doordie Write a changelog from the git history and check every link in it
+```
+
+```sh [Docker]
+docker run --rm -it --init -v "$PWD:/work" ghcr.io/npx-doordie/doordie \
+  Write a changelog from the git history and check every link in it
+```
+
+```sh [Cargo]
+cargo install doordie
+doordie Write a changelog from the git history and check every link in it
+```
+
+:::
+
+The name is all lowercase. The task needs no quotes, unless it contains characters that your shell interprets, such as `'`, `$`, `&` or `?`.
+
+::: warning
+Agents run shell commands with your rights and do not ask first. [Use Docker](./safety) unless you trust the task, the model and the MCP servers.
+:::
+
+## 3. Leave
+
+The evaluator first prints when it will call the task done. From then on you can watch or go. The result is printed to standard output, everything else to standard error, so this works:
+
+```sh
+npx doordie Summarize the open issues of this repository > summary.md
+```
+
+While it works you can type a line and press Enter. It reaches the lead agent as a message, and the evaluator treats it as part of the task.
+
+## Stop and go on
+
+Press <kbd>Ctrl</kbd>+<kbd>C</kbd> at any time. Nothing is lost:
+
+```sh
+npx doordie --resume
+npx doordie --resume Use the staging server instead
+```
+
+This also continues after a crash, after a limit, and after the evaluator has rejected a task as unclear. In that case, add the answer.
