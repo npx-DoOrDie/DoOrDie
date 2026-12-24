@@ -195,7 +195,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
 
   github:
-    needs: [crates, npm, pypi, docker]
+    needs: package
     runs-on: ubuntu-latest
     permissions:
       contents: write
