@@ -22,12 +22,14 @@ OPENAI_MODEL=...
 Then run it in the folder where the agents should work. The task needs no quotes.
 
 ```sh
-docker run --rm -it -v .:/work richage/doordie YOUR TASK
+docker run -d -v .:/work richage/doordie YOUR TASK
 ```
+
+It works in the background, so you can close the terminal. `docker logs -f $(docker ps -lq)` shows what the agents do.
 
 <p align="center"><a href="https://npx-doordie.github.io/DoOrDie/guide/safety"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://npx-doordie.github.io/DoOrDie/sandbox-dark.svg">
-  <img src="https://npx-doordie.github.io/DoOrDie/sandbox-light.svg" width="880" alt="Agents in a Docker container share one folder with your computer and cannot reach the rest of the disk; the result stays when the container is gone">
+  <img src="https://npx-doordie.github.io/DoOrDie/sandbox-light.svg" width="880" alt="Agents work in the background in a Docker container. They share one folder with your computer and cannot reach the rest of the disk">
 </picture></a></p>
 
 It works without Docker as well:
@@ -40,7 +42,7 @@ uvx doordie YOUR TASK
 > [!WARNING]
 > Agents run shell commands without asking. Without Docker they have all your rights, so [use Docker](https://npx-doordie.github.io/DoOrDie/guide/safety) unless you trust the task, the model and the MCP servers.
 
-A run goes on until the evaluator accepts the result, for days if need be. [Set a budget](https://npx-doordie.github.io/DoOrDie/guide/tasks#set-a-budget) with `--max-cost 5`, or [let it work in the background](https://npx-doordie.github.io/DoOrDie/guide/long-runs#run-it-in-the-background).
+A run goes on until the evaluator accepts the result, for days if need be. [Set a budget](https://npx-doordie.github.io/DoOrDie/guide/tasks#set-a-budget) with `--max-cost 5`, and see [how to watch, stop and resume it](https://npx-doordie.github.io/DoOrDie/guide/long-runs#run-it-in-the-background).
 
 - [Get started](https://npx-doordie.github.io/DoOrDie/guide/start)
 - [How a run works](https://npx-doordie.github.io/DoOrDie/guide/how-it-works)

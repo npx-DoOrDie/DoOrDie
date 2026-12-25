@@ -23,7 +23,7 @@ Go to the folder where the agents should work:
 ::: code-group
 
 ```sh [Docker]
-docker run --rm -it -v .:/work richage/doordie \
+docker run -d -v .:/work richage/doordie \
   Write a changelog from the git history and check every link in it
 ```
 
@@ -48,25 +48,41 @@ The name is all lowercase. The task needs no quotes, unless it contains characte
 Agents run shell commands and do not ask first. In Docker they reach only this folder and the network. Without it they have all your rights, so [use Docker](./safety) unless you trust the task, the model and the MCP servers.
 :::
 
-The other pages write `npx doordie` for short. With Docker, put `docker run --rm -it -v .:/work richage/doordie` in its place.
+The other pages write `npx doordie` for short. With Docker, put `docker run -d -v .:/work richage/doordie` in its place.
 
 ## 3. Leave
 
-The evaluator first prints when it will call the task done. From then on you can watch or go. The run ends when the evaluator accepts the result, however long that takes, so [set a budget](./tasks#set-a-budget) before you leave. The result is printed to standard output, everything else to standard error, so this works:
+The evaluator first prints when it will call the task done. From then on you can watch or go. The run ends when the evaluator accepts the result, however long that takes, so [set a budget](./tasks#set-a-budget) before you leave. With Docker it works in the background, and you can close the terminal. This shows what the agents do, and at the end the result:
+
+```sh
+docker logs -f $(docker ps -lq)
+```
+
+Without Docker, the result is printed to standard output, everything else to standard error, so this works:
 
 ```sh
 npx doordie Summarize the open issues of this repository > summary.md
 ```
 
-While it works you can type a line and press Enter. It reaches the lead agent as a message, and the evaluator treats it as part of the task.
+While it works in your terminal, you can type a line and press Enter. It reaches the lead agent as a message, and the evaluator treats it as part of the task.
 
 ## Stop and go on
 
-Press <kbd>Ctrl</kbd>+<kbd>C</kbd> at any time. Nothing is lost:
+Stop at any time, with `docker stop` or <kbd>Ctrl</kbd>+<kbd>C</kbd>. Nothing is lost:
 
-```sh
+::: code-group
+
+```sh [Docker]
+docker stop $(docker ps -lq)
+docker run -d -v .:/work richage/doordie --resume
+docker run -d -v .:/work richage/doordie --resume Use the staging server instead
+```
+
+```sh [npx]
 npx doordie --resume
 npx doordie --resume Use the staging server instead
 ```
+
+:::
 
 This also continues after a crash, after a limit, and after the evaluator has rejected a task as unclear. In that case, add the answer.

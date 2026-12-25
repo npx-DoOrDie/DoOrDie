@@ -10,16 +10,15 @@ Text from the internet can contain instructions meant for the agent. No prompt p
 
 ## Run it in a container
 
-<Animation name="sandbox" alt="Agents in a Docker container share one folder with your computer and cannot reach the rest of the disk; the result stays when the container is gone" :width="880" :height="460" />
+<Animation name="sandbox" alt="Agents work in the background in a Docker container. They share one folder with your computer and cannot reach the rest of the disk" :width="880" :height="460" />
 
 ```sh
-docker run --rm -it -v .:/work richage/doordie YOUR TASK
+docker run -d -v .:/work richage/doordie YOUR TASK
 ```
 
 | Part | Meaning |
 | --- | --- |
-| `--rm` | Remove the container at the end; your folder stays |
-| `-it` | Show colors and let you type messages to the lead |
+| `-d` | Work in the background; [watch it](./long-runs#run-it-in-the-background) with `docker logs` |
 | `-v .:/work` | Share this folder, and only this one. Docker before version 23 needs `-v "$PWD:/work"` |
 
 The container sees the folder you mount and nothing else of your disk. Inside this folder agents can change and delete everything, so do not start it in your home folder. They still have the network and your `.env`.

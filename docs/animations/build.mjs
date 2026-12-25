@@ -222,7 +222,7 @@ function sandbox(c) {
 
   // The command appears word by word.
   let x = 28
-  const words = ['$', 'docker', 'run', '--rm', '-it', '-v', '.:/work', 'richage/doordie', 'YOUR', 'TASK']
+  const words = ['$', 'docker', 'run', '-d', '-v', '.:/work', 'richage/doordie', 'YOUR', 'TASK']
   words.forEach((word, i) => {
     const kind = i === 0 ? 'soft' : word === '.:/work' ? 'live b' : word.includes('/') ? 'b' : ''
     out += `<g class="${k.show(i ? 0.2 + i * 0.13 : 0, undefined, 0.05)}"><text x="${x}" y="45" font-size="21" class="mono ${kind}" textLength="${(word.length * 12.6).toFixed(1)}">${word}</text></g>`
@@ -236,7 +236,7 @@ function sandbox(c) {
   const folder = (left, title, cls) => `<rect x="${left}" y="258" width="270" height="112" rx="10" fill="${c.chip}" stroke="${c.live}" stroke-width="2.5"/>${text(left + 18, 288, title, cls, 19)}`
   out += folder(28, 'This folder', 'b')
 
-  // The container on the right. With --rm it is gone at the end.
+  // The container on the right. It ends with the work.
   const [open, close] = [1.8, 14]
   const [wall, right] = [534, 852]
   out += `<g class="${k.show(open, close, 0.4)}"><rect x="${wall}" y="88" width="${right - wall}" height="292" rx="16" fill="${c.paper}" stroke="${c.ink}" stroke-width="3"/>${text(wall + 24, 120, 'Container', 'b', 20)}${folder(wall + 24, '/work', 'mono b')}`
@@ -271,16 +271,16 @@ function sandbox(c) {
   })
 
   const captions = [
-    [0, 2.6, 'One command, nothing to install but Docker.', ''],
+    [0, 2.6, 'One command. It works in the background.', ''],
     [2.8, 7.4, 'The agents work in a container. They share one folder with you.', ''],
     [7.6, 11, 'The rest of your disk is out of reach.', 'die b'],
     [11.2, 13.8, 'Still open to them: the internet, and all that is in the folder.', ''],
-    [14.2, 18, 'The container is gone. The result stays.', 'live b'],
+    [14.2, 18, 'Done. The result is in your folder.', 'live b'],
   ]
   captions.forEach(([from, to, line, cls]) => {
     out += `<g class="${k.show(from, to >= 18 ? undefined : to, 0.2)}">${text(28, 432, line, cls, 23)}</g>`
   })
-  return page(c, W, H, 'Agents in a Docker container share one folder with your computer and cannot reach the rest of the disk; the result stays when the container is gone', k.style(), out)
+  return page(c, W, H, 'Agents work in the background in a Docker container. They share one folder with your computer and cannot reach the rest of the disk', k.style(), out)
 }
 
 for (const [name, draw] of Object.entries({ story, loop, team, sandbox })) {

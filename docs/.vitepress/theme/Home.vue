@@ -5,7 +5,7 @@ import Animation from './Animation.vue'
 import Run from './Run.vue'
 
 const ways = [
-  ['Docker', 'docker run --rm -it -v .:/work richage/doordie YOUR TASK'],
+  ['Docker', 'docker run -d -v .:/work richage/doordie YOUR TASK'],
   ['npx', 'npx doordie YOUR TASK'],
   ['uvx', 'uvx doordie YOUR TASK'],
   ['Cargo', 'cargo install doordie'],
@@ -54,10 +54,10 @@ async function copy() {
     <section class="split">
       <div>
         <h2>It stays in its box</h2>
-        <p>With Docker, the agents get one folder and nothing else of your disk. When they are done, the container is gone and the result is in your folder.</p>
+        <p>With Docker, the agents get one folder and nothing else of your disk. They work in the background, and the result is in your folder.</p>
         <a :href="withBase('/guide/safety')">Stay safe</a>
       </div>
-      <Animation name="sandbox" alt="Agents in a Docker container share one folder with your computer and cannot reach the rest of the disk; the result stays when the container is gone" :width="880" :height="460" />
+      <Animation name="sandbox" alt="Agents work in the background in a Docker container. They share one folder with your computer and cannot reach the rest of the disk" :width="880" :height="460" />
     </section>
 
     <section class="split files">

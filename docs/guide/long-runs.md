@@ -55,17 +55,21 @@ Set `context_tokens` in the [settings](/reference/settings#limits) to the real c
 ## Run it in the background
 
 ```sh
-docker run -dit --name doordie -v .:/work richage/doordie --max-cost 20 YOUR TASK
+docker run -d -v .:/work richage/doordie --max-cost 20 YOUR TASK
 ```
 
 | To | Run |
 | --- | --- |
-| Watch all agents | `docker logs -f doordie` |
-| Send a message to the lead | `docker attach doordie`, type a line, press Enter. Leave with <kbd>Ctrl</kbd>+<kbd>P</kbd> <kbd>Ctrl</kbd>+<kbd>Q</kbd>; <kbd>Ctrl</kbd>+<kbd>C</kbd> stops the run |
-| Stop | `docker stop -t 30 doordie` |
-| Go on | `docker rm doordie`, then the first command with `--resume` instead of the task |
+| Watch all agents | `docker logs -f $(docker ps -lq)` |
+| Stop | `docker stop $(docker ps -lq)` |
+| Go on | `docker run -d -v .:/work richage/doordie --resume` |
+| Change the task | Stop, then add the instructions after `--resume` |
 
-Do not use `docker start` or `--restart`: they would begin the task again instead of resuming it. Programs that agents installed in the container are gone after `docker rm`; the files in your folder stay.
+`docker ps -lq` is the container you started last. If you have started another one since, look up the name with `docker ps` and use it instead.
+
+To type messages to the lead while it works, start with `-dit` instead of `-d`. Then `docker attach NAME` connects you, and <kbd>Ctrl</kbd>+<kbd>P</kbd> <kbd>Ctrl</kbd>+<kbd>Q</kbd> leaves again; <kbd>Ctrl</kbd>+<kbd>C</kbd> would stop the run.
+
+Do not use `docker start` or `--restart`: they would begin the task again instead of resuming it. Every start is a new container, so programs that agents installed are missing after `--resume`; the files in your folder stay. `docker container prune` removes all stopped containers.
 
 A computer that sleeps stops the run until it wakes up.
 
