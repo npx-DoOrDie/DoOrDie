@@ -491,7 +491,11 @@ fn a_run_survives_errors() {
 
 #[test]
 fn a_run_can_be_watched_and_told_from_outside() {
-    let wait = "while ! test -f go; do sleep 0.1; done";
+    let wait = if cfg!(windows) {
+        "while (!(Test-Path go)) { Start-Sleep -Milliseconds 100 }"
+    } else {
+        "while ! test -f go; do sleep 0.1; done"
+    };
     let world = World::new(
         "outside",
         vec![(
