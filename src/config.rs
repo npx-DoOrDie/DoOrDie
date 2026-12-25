@@ -93,6 +93,13 @@ fn parse_env(source: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Names in `${NAME}` and `${NAME:-default}`.
+fn references(text: &str) -> Vec<String> {
+    let parts = text.split("${").skip(1);
+    let names = parts.filter_map(|part| part.split_once('}')?.0.split(":-").next());
+    names.map(str::to_string).collect()
+}
+
 /// Names of the variables in `.env`, so that agents know which credentials exist.
 pub fn env_names(path: &Path) -> Vec<String> {
     let source = std::fs::read_to_string(path).unwrap_or_default();
@@ -310,6 +317,22 @@ impl Config {
             .collect()
     }
 
+    /// Every environment variable that a run reads.
+    pub fn variables(&self) -> Vec<String> {
+        let own = [
+            "OPENAI_BASE_URL",
+            "OPENAI_API_KEY",
+            "OPENAI_MODEL",
+            "OPENAI_MODEL_MODALITIES_TEXT_IMAGE_AUDIO_VIDEO",
+        ];
+        let servers = std::fs::read_to_string(self.dir("mcp.json")).unwrap_or_default();
+        let mut names = references(&servers);
+        names.extend(own.map(str::to_string));
+        names.sort();
+        names.dedup();
+        names
+    }
+
     /// The servers of `mcp.json` with their configuration, or why they can't be used.
     pub fn mcp(&self) -> Res<Vec<(String, Res<Value>)>> {
         let path = self.dir("mcp.json");
@@ -431,6 +454,7 @@ mod tests {
         assert_eq!(expand("x${A}y${B:-2}", &var).unwrap(), "x1y2");
         assert!(expand("${B}", &var).is_err());
         assert_eq!(expand("$A ${", &var).unwrap(), "$A ${");
+        assert_eq!(references("a ${A} ${B:-2} ${D"), ["A", "B"]);
     }
 
     #[test]

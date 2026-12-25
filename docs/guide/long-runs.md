@@ -54,22 +54,26 @@ Set `context_tokens` in the [settings](/reference/settings#limits) to the real c
 
 ## Run it in the background
 
+A run in Docker does not depend on your terminal. Add `-d` to get the prompt back at once:
+
 ```sh
-docker run -d -v .:/work richage/doordie --max-cost 20 YOUR TASK
+npx doordie -d --max-cost 20 YOUR TASK
 ```
+
+These work from the same folder, at any time:
 
 | To | Run |
 | --- | --- |
-| Watch all agents | `docker logs -f $(docker ps -lq)` |
-| Stop | `docker stop $(docker ps -lq)` |
-| Go on | `docker run -d -v .:/work richage/doordie --resume` |
-| Change the task | Stop, then add the instructions after `--resume` |
+| Watch all agents | `npx doordie --logs` |
+| See round, criteria, decisions, agents and usage | `npx doordie --status` |
+| Read the conversation of one agent | `npx doordie --transcript lead-1` |
+| Send a message to the lead | `npx doordie --send MESSAGE` |
+| Stop | `npx doordie --stop` |
+| Go on | `npx doordie -d --resume` |
 
-`docker ps -lq` is the container you started last. If you have started another one since, look up the name with `docker ps` and use it instead.
+Each folder has one run at a time. The next start removes the old container with its log and with the programs that agents installed; conversations, notes and your files stay in the folder.
 
-To type messages to the lead while it works, start with `-dit` instead of `-d`. Then `docker attach NAME` connects you, and <kbd>Ctrl</kbd>+<kbd>P</kbd> <kbd>Ctrl</kbd>+<kbd>Q</kbd> leaves again; <kbd>Ctrl</kbd>+<kbd>C</kbd> would stop the run.
-
-Do not use `docker start` or `--restart`: they would begin the task again instead of resuming it. Every start is a new container, so programs that agents installed are missing after `--resume`; the files in your folder stay. `docker container prune` removes all stopped containers.
+If you started the container yourself with `docker run -d`, use `docker logs -f`, `docker stop` and the same command with `--resume`. Do not use `docker start` or `--restart`: they would begin the task again.
 
 A computer that sleeps stops the run until it wakes up.
 

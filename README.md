@@ -22,27 +22,29 @@ OPENAI_MODEL=...
 Then run it in the folder where the agents should work. The task needs no quotes.
 
 ```sh
-docker run -d -v .:/work richage/doordie YOUR TASK
+npx doordie YOUR TASK    # or: uvx doordie YOUR TASK
 ```
 
-It works in the background, so you can close the terminal. `docker logs -f $(docker ps -lq)` shows what the agents do.
+It works in Docker, where agents reach only this folder. You can close the terminal, the run goes on.
 
 <p align="center"><a href="https://npx-doordie.github.io/DoOrDie/guide/safety"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://npx-doordie.github.io/DoOrDie/sandbox-dark.svg">
   <img src="https://npx-doordie.github.io/DoOrDie/sandbox-light.svg" width="880" alt="Agents work in the background in a Docker container. They share one folder with your computer and cannot reach the rest of the disk">
 </picture></a></p>
 
-It works without Docker as well:
+| To | Run |
+| --- | --- |
+| Watch the agents | `npx doordie --logs` |
+| See progress and usage | `npx doordie --status` |
+| Tell the lead something | `npx doordie --send MESSAGE` |
+| Stop, and go on later | `npx doordie --stop`, `npx doordie --resume` |
 
-```sh
-npx doordie YOUR TASK
-uvx doordie YOUR TASK
-```
+Without Node and Python, Docker alone is enough: `docker run -d -v .:/work richage/doordie YOUR TASK`.
 
 > [!WARNING]
-> Agents run shell commands without asking. Without Docker they have all your rights, so [use Docker](https://npx-doordie.github.io/DoOrDie/guide/safety) unless you trust the task, the model and the MCP servers.
+> Agents run shell commands without asking. If you have no Docker, doordie asks whether to work without it. Then they have all your rights, so [read this first](https://npx-doordie.github.io/DoOrDie/guide/safety#without-docker).
 
-A run goes on until the evaluator accepts the result, for days if need be. [Set a budget](https://npx-doordie.github.io/DoOrDie/guide/tasks#set-a-budget) with `--max-cost 5`, and see [how to watch, stop and resume it](https://npx-doordie.github.io/DoOrDie/guide/long-runs#run-it-in-the-background).
+A run goes on until the evaluator accepts the result, for days if need be. [Set a budget](https://npx-doordie.github.io/DoOrDie/guide/tasks#set-a-budget) with `--max-cost 5`, and read [how long runs work](https://npx-doordie.github.io/DoOrDie/guide/long-runs).
 
 - [Get started](https://npx-doordie.github.io/DoOrDie/guide/start)
 - [How a run works](https://npx-doordie.github.io/DoOrDie/guide/how-it-works)

@@ -21,6 +21,8 @@ Options come before the task. Everything after the first word of the task belong
 | `--max-tokens N` | Stop after this many tokens |
 | `--stop-on-error` | Stop when the lead or the evaluator fails, instead of [trying again](/guide/long-runs#errors) |
 | `-r`, `--resume` | Continue the latest run in this folder |
+| `-d`, `--detach` | Start in the background and return at once |
+| `--no-docker` | [Work directly on this computer](/guide/safety#without-docker), with all your rights |
 | `-C`, `--dir DIR` | Work in this folder |
 | `--init` | Write all default files into `.agents`, to edit them |
 | `--list` | Show agents, skills and tools, and test the connection to each MCP server |
@@ -31,6 +33,16 @@ Options come before the task. Everything after the first word of the task belong
 | `-q`, `--quiet` | Print only the result, warnings and errors |
 | `-h`, `--help` | Show the help |
 | `-V`, `--version` | Show the version |
+
+## The run in this folder
+
+| Option | Meaning |
+| --- | --- |
+| `--logs` | Show what the agents do, in Docker only; <kbd>Ctrl</kbd>+<kbd>C</kbd> leaves the run working |
+| `--status` | Show state, criteria, decisions, agents and usage |
+| `--transcript ID` | Show the whole conversation of an agent, for example `evaluator-1` |
+| `--send MESSAGE...` | Send a message to the lead; a stopped run reads it after `--resume` |
+| `--stop` | Stop the run, in Docker only |
 
 ## Environment
 
@@ -54,6 +66,8 @@ Variables that are set already win over `.env`.
 | 2 | Wrong usage |
 | 3 | The evaluator rejected the task |
 | 4 | Interrupted or a limit was reached; the run can be resumed |
+
+A run in Docker passes its code on. If you leave it with <kbd>Ctrl</kbd>+<kbd>C</kbd>, the code is 0.
 
 ## Install a binary
 

@@ -222,9 +222,9 @@ function sandbox(c) {
 
   // The command appears word by word.
   let x = 28
-  const words = ['$', 'docker', 'run', '-d', '-v', '.:/work', 'richage/doordie', 'YOUR', 'TASK']
+  const words = ['$', 'npx', 'doordie', 'YOUR', 'TASK']
   words.forEach((word, i) => {
-    const kind = i === 0 ? 'soft' : word === '.:/work' ? 'live b' : word.includes('/') ? 'b' : ''
+    const kind = i === 0 ? 'soft' : i < 3 ? 'b' : ''
     out += `<g class="${k.show(i ? 0.2 + i * 0.13 : 0, undefined, 0.05)}"><text x="${x}" y="45" font-size="21" class="mono ${kind}" textLength="${(word.length * 12.6).toFixed(1)}">${word}</text></g>`
     x += (word.length + 1) * 12.6
   })

@@ -3,6 +3,7 @@
 mod agent;
 mod config;
 mod crypto;
+mod docker;
 mod llm;
 mod mcp;
 mod oauth;
@@ -31,6 +32,9 @@ Do or die: works on a task until an independent evaluator accepts the result.
 Usage: doordie [OPTIONS] TASK...
        doordie --resume [MORE INSTRUCTIONS...]
 
+Works in Docker, where agents reach only this folder. Ctrl+C or closing the
+terminal does not stop it.
+
 The task needs no quotes unless it contains shell characters such as ' $ & ? * ( ).
 Options come before the task. Without a task it is read from standard input.
 
@@ -47,7 +51,18 @@ Options:
       --stop-on-error    Stop when the lead or the evaluator fails, instead of
                          trying again
   -r, --resume           Continue the latest run in this folder
+  -d, --detach           Start in the background and return at once
+      --no-docker        Work directly on this computer, with all your rights
   -C, --dir DIR          Work in this folder
+
+The run in this folder:
+      --logs             Show what the agents do; Ctrl+C leaves it running
+      --status           Show progress, criteria, agents and usage
+      --transcript ID    Show the whole conversation of an agent
+      --send MESSAGE...  Send a message to the lead agent
+      --stop             Stop it; --resume goes on
+
+Setup:
       --init             Write all default files into .agents, to edit them
       --list             Show agents, skills and tools, and test the MCP servers
       --login SERVER     Sign in to an MCP server in the browser
@@ -61,7 +76,7 @@ Options:
 Environment, also read from .env:
   OPENAI_BASE_URL  OPENAI_API_KEY  OPENAI_MODEL
 
-While it runs, type a line and press Enter to send a message to the lead agent.
+While you watch, type a line and press Enter to send a message to the lead agent.
 Documentation: https://npx-doordie.github.io/DoOrDie/
 Exit codes: 0 accepted, 1 error, 2 usage, 3 rejected, 4 unfinished (use --resume).
 ";
@@ -73,6 +88,13 @@ struct Options {
     agent: Option<String>,
     no_eval: bool,
     stop_on_error: bool,
+    detach: bool,
+    no_docker: bool,
+    logs: bool,
+    status: bool,
+    transcript: Option<String>,
+    send: bool,
+    stop: bool,
     disable: Vec<String>,
     limits: Vec<(&'static str, f64)>,
     resume: bool,
@@ -118,6 +140,13 @@ fn parse(args: impl IntoIterator<Item = String>) -> Res<Options> {
             "--max-cost" => options.limits.push(("cost_usd", number(value()?)?)),
             "--max-minutes" => options.limits.push(("minutes", number(value()?)?)),
             "--max-tokens" => options.limits.push(("tokens", number(value()?)?)),
+            "-d" | "--detach" => options.detach = true,
+            "--no-docker" => options.no_docker = true,
+            "--logs" => options.logs = true,
+            "--status" => options.status = true,
+            "--transcript" => options.transcript = Some(value()?),
+            "--send" => options.send = true,
+            "--stop" => options.stop = true,
             "-r" | "--resume" => options.resume = true,
             "-C" | "--dir" => options.dir = Some(value()?.into()),
             "--init" => options.init = true,
@@ -137,6 +166,42 @@ fn parse(args: impl IntoIterator<Item = String>) -> Res<Options> {
         return Err("--no-eval needs --agent, because the evaluator builds the team".into());
     }
     Ok(options)
+}
+
+/// The arguments for the same run in a container. Folder and Docker options stay outside.
+fn arguments(options: &Options) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut add = |name: &str, value: Option<&str>| {
+        args.push(name.to_string());
+        args.extend(value.map(str::to_string));
+    };
+    if let Some(model) = &options.model {
+        add("--model", Some(model));
+    }
+    if let Some(agent) = &options.agent {
+        add("--agent", Some(agent));
+    }
+    for pattern in &options.disable {
+        add("--disable", Some(pattern));
+    }
+    for (key, value) in &options.limits {
+        let name = if *key == "cost_usd" { "cost" } else { key };
+        add(&format!("--max-{name}"), Some(&value.to_string()));
+    }
+    let verbosity = ["--quiet", "", "--verbose"][usize::from(options.verbosity.min(2))];
+    let switches = [
+        (options.no_eval, "--no-eval"),
+        (options.stop_on_error, "--stop-on-error"),
+        (options.resume, "--resume"),
+        (!verbosity.is_empty(), verbosity),
+    ];
+    for (_, name) in switches.iter().filter(|(on, _)| *on) {
+        add(name, None);
+    }
+    if !options.task.is_empty() {
+        add("--", Some(&options.task));
+    }
+    args
 }
 
 /// A run directory that only the user can read: conversations may contain secrets.
@@ -161,11 +226,17 @@ fn make_run_dir(runs: &Path) -> Res<PathBuf> {
     unreachable!()
 }
 
+fn model_name(options: &Options, config: &Config) -> Res<String> {
+    let set = options.model.clone().unwrap_or_default();
+    let env = std::env::var("OPENAI_MODEL").unwrap_or_default();
+    let model = [set, text(config.get("model")), env].into_iter().find(|model| !model.is_empty());
+    let missing = "no model: set OPENAI_MODEL in the environment or in .env, or use --model";
+    model.ok_or(missing.into())
+}
+
 fn build(options: &Options, config: Config, run: PathBuf, state: Value) -> Res<Arc<App>> {
     let env = |name: &str| std::env::var(name).unwrap_or_default();
-    let model =
-        [options.model.clone().unwrap_or_default(), text(config.get("model")), env("OPENAI_MODEL")];
-    let model = model.into_iter().find(|model| !model.is_empty());
+    let model = model_name(options, &config)?;
     let base_url = Some(env("OPENAI_BASE_URL")).filter(|url| !url.is_empty());
     let evaluator = config.agent(EVALUATOR);
     let evaluator = match evaluator {
@@ -184,8 +255,7 @@ fn build(options: &Options, config: Config, run: PathBuf, state: Value) -> Res<A
             key: env("OPENAI_API_KEY"),
             timeout: Duration::from_secs(config.limit("request_seconds").max(1)),
         },
-        model: model
-            .ok_or("no model: set OPENAI_MODEL in the environment or in .env, or use --model")?,
+        model,
         evaluator,
         agents: Mutex::new(agents.collect()),
         jobs: Mutex::default(),
@@ -350,6 +420,8 @@ fn start(mut options: Options) -> Res<ExitCode> {
     if !root.is_dir() {
         return Err(format!("{} is not a folder", root.display()));
     }
+    // On the way into a container, these are missing in `.env`.
+    let outside = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()).collect();
     config::load_env(&root.join(".env"));
     let mut config = Config::load(&root, &options.disable)?;
     config.stop_on_error = options.stop_on_error;
@@ -372,6 +444,31 @@ fn start(mut options: Options) -> Res<ExitCode> {
         let gone = logout(&config, name)?;
         println!("{}", if gone { "Signed out" } else { "There was no sign-in" });
         return Ok(ExitCode::SUCCESS);
+    }
+    if options.logs {
+        return docker::logs(&root);
+    }
+    if options.stop {
+        return docker::stop(&root);
+    }
+    if options.send && options.task.is_empty() {
+        return Err("--send needs a message".into());
+    }
+    if options.send || options.status || options.transcript.is_some() {
+        let name = docker::running(&root);
+        return match (&options.transcript, name) {
+            (Some(id), Some(name)) => docker::relay(&name, &["--transcript", id]),
+            (Some(id), None) => run::print_transcript(&config.dir("runs"), id),
+            (None, Some(name)) if options.send => {
+                docker::relay(&name, &["--send", "--", &options.task])
+            }
+            (None, None) if options.send => run::send(&config.dir("runs"), &options.task),
+            (None, Some(name)) => {
+                println!("At work in the container {name}");
+                docker::relay(&name, &["--status"])
+            }
+            (None, None) => run::print_status(&config.dir("runs")),
+        };
     }
     oauth::set_attended(std::io::stdin().is_terminal() && std::io::stderr().is_terminal());
     if let Some(warning) = config.misnamed_mcp() {
@@ -397,6 +494,18 @@ fn start(mut options: Options) -> Res<ExitCode> {
     if options.task.is_empty() && !options.resume {
         eprint!("{HELP}");
         return Ok(ExitCode::from(2));
+    }
+
+    model_name(&options, &config)?;
+    let contained = config.get("docker") != false && !options.no_docker;
+    if contained && !docker::inside() {
+        let args = arguments(&options);
+        if let docker::Start::Done(code) = docker::start(&config, &outside, &args, options.detach)?
+        {
+            return Ok(code);
+        }
+    } else if options.detach {
+        return Err("--detach needs Docker".into());
     }
 
     for path in config.init(false)? {
@@ -436,10 +545,11 @@ fn start(mut options: Options) -> Res<ExitCode> {
     let limits = app.config.get("limits");
     let limited = |key: &str| limits[key].as_f64().unwrap_or(0.0) > 0.0;
     if !["rounds", "minutes", "cost_usd", "tokens"].into_iter().any(limited) {
-        ui::status("No limit is set, so this can take long and cost a lot. Ctrl+C stops it");
+        ui::status("No limit is set, so this can take long and cost a lot; see --max-cost");
     }
     sys::catch_interrupts();
     listen(&app);
+    run::collect_messages(&app);
 
     let end = run::run(&app, !options.no_eval, options.resume);
     app.shut_down();

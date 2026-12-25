@@ -8,27 +8,57 @@ Everything you can do in a terminal: read and delete files, use the network, ins
 
 Text from the internet can contain instructions meant for the agent. No prompt protects reliably against that. What an agent has no access to, it can't lose.
 
-## Run it in a container
+## Docker by default
 
 <Animation name="sandbox" alt="Agents work in the background in a Docker container. They share one folder with your computer and cannot reach the rest of the disk" :width="880" :height="460" />
 
-```sh
-docker run -d -v .:/work richage/doordie YOUR TASK
-```
+`npx doordie`, `uvx doordie` and the installed program start every run in a container. The agents see the folder where you started and nothing else of your disk.
 
-| Part | Meaning |
-| --- | --- |
-| `-d` | Work in the background; [watch it](./long-runs#run-it-in-the-background) with `docker logs` |
-| `-v .:/work` | Share this folder, and only this one. Docker before version 23 needs `-v "$PWD:/work"` |
+Still open to them:
 
-The container sees the folder you mount and nothing else of your disk. Inside this folder agents can change and delete everything, so do not start it in your home folder. They still have the network and your `.env`.
+- **This folder.** They can change and delete everything in it, so do not start in your home folder.
+- **The network**, with your `.env` and the variables that `mcp.json` names. Other variables of your shell stay outside.
 
-The same image is at `ghcr.io/npx-doordie/doordie`. It is plain Alpine with one program added, about 5 MB. Agents install what they need with `apk`. MCP servers that start with `npx` need Node first, so build a small image for them:
+The image is plain Alpine with two small programs added, about 5 MB. Agents install what they need with `apk`. MCP servers that start with `npx` need Node first, so build an image for them:
 
 ```dockerfile
 FROM richage/doordie
 RUN apk add --no-cache nodejs npm
 ```
+
+```sh
+docker build -t my-doordie .
+```
+
+Then set it in `.agents/doordie.json`:
+
+```json
+{ "docker_image": "my-doordie" }
+```
+
+A model server on your own computer works as well: `localhost` in `OPENAI_BASE_URL` is translated for the container. On Linux the server must listen on more than `127.0.0.1`, and files that agents create belong to root.
+
+You can also start the container yourself, without Node or Python:
+
+```sh
+docker run -d -v .:/work richage/doordie YOUR TASK
+```
+
+The same image is at `ghcr.io/npx-doordie/doordie`.
+
+## Without Docker
+
+If Docker is missing or not running, `doordie` asks whether to work without it. In a script, where nobody can answer, it stops instead. You can also decide in advance:
+
+```sh
+npx doordie --no-docker YOUR TASK
+```
+
+`"docker": false` in `.agents/doordie.json` does the same for every run in this folder.
+
+Then agents have all your rights: your files, your programs, your sign-ins. Do this if a task needs them, for example Xcode, and if you trust the task, the model and the MCP servers. Such a run lives in its terminal: closing it or <kbd>Ctrl</kbd>+<kbd>C</kbd> stops the run, and `--logs` and `--stop` do not apply.
+
+Inside a container or a dev container, `doordie` works directly and does not ask.
 
 ## Give it less
 

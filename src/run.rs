@@ -5,10 +5,12 @@ use crate::config::{Agent, EVALUATOR};
 use crate::util::{Res, clip, ctx, fill, list, lock, one_line, text};
 use crate::{sys, ui};
 use serde_json::{Value, json};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub enum End {
     /// Accepted, or done without evaluation: the report for the user.
@@ -416,4 +418,96 @@ pub fn add_wish(app: &App, wish: &str) {
     if let Some(lead) = lock(&app.agents).get(&id) {
         lead.tell(format!("{FROM_USER}{wish}"));
     }
+}
+
+/// Leaves a message for the latest run. It reads it while it works, or when it is resumed.
+pub fn send(runs: &Path, message: &str) -> Res<ExitCode> {
+    let folder = latest(runs)?.0.join("inbox");
+    std::fs::create_dir_all(&folder).map_err(ctx(folder.display()))?;
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let name = format!("{:020}-{}", since.as_nanos(), std::process::id());
+    // Renamed at the end, so that nobody reads half of it.
+    let fresh = folder.join(format!("{name}.tmp"));
+    std::fs::write(&fresh, message).map_err(ctx(fresh.display()))?;
+    std::fs::rename(&fresh, folder.join(format!("{name}.txt"))).map_err(ctx(fresh.display()))?;
+    println!("Sent. The lead reads it at its next step, or after --resume");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Passes on what `send` has left, as long as the program runs.
+pub fn collect_messages(app: &Arc<App>) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let folder = app.run.join("inbox");
+        while !app.halted() {
+            let files = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+            let mut files: Vec<_> = files.map(|file| file.path()).collect();
+            files.retain(|file| file.extension().is_some_and(|kind| kind == "txt"));
+            files.sort();
+            for file in files {
+                let Ok(message) = std::fs::read_to_string(&file) else { continue };
+                // First gone, then passed on: a file that stays would be read again and again.
+                if std::fs::remove_file(&file).is_ok() {
+                    add_wish(&app, message.trim());
+                    ui::status(&format!("Message passed on: {}", one_line(&message, 200)));
+                }
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
+}
+
+pub fn print_status(runs: &Path) -> Res<ExitCode> {
+    let (run, state) = latest(runs)?;
+    let usage = &state["usage"];
+    let phase = match &*text(&state["phase"]) {
+        "intake" => "the evaluator examines the task".to_string(),
+        "work" => format!("{} works", text(&state["lead"])),
+        "review" => "the evaluator checks the result".to_string(),
+        "done" => "accepted".to_string(),
+        other => other.to_string(),
+    };
+    // A round counts when its report is there.
+    let round = state["round"].as_u64().unwrap_or(0) + u64::from(state["phase"] == "work");
+    let agents = state["agents"].as_object().into_iter().flatten();
+    let agents: Vec<_> = agents.map(|(id, _)| id.as_str()).collect();
+    println!("Task:     {}", one_line(&text(&state["task"]), 500));
+    println!("State:    round {round}, {phase}");
+    println!("Done when:\n{}", bullets(&state["criteria"]));
+    println!("Decisions:\n{}", latest_decisions(&state["history"]));
+    println!("Agents:   {}", agents.join(", "));
+    let count = |key: &str| usage[key].as_u64().unwrap_or(0);
+    let cost = usage["cost"].as_f64().filter(|cost| *cost > 0.0);
+    let cost = cost.map(|cost| format!(", ${cost:.4}")).unwrap_or_default();
+    println!("Usage:    {} input and {} output tokens{cost}", count("input"), count("output"));
+    println!("Files:    {}", run.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A conversation in a form that people can read.
+pub fn print_transcript(runs: &Path, id: &str) -> Res<ExitCode> {
+    let (run, state) = latest(runs)?;
+    let known = state["agents"].as_object().into_iter().flatten();
+    let known: Vec<_> = known.map(|(id, _)| id.as_str()).collect();
+    if !known.contains(&id) {
+        return Err(format!("there is no agent \"{id}\"; known: {}", known.join(", ")));
+    }
+    let path = run.join("agents").join(format!("{id}.jsonl"));
+    let source = std::fs::read_to_string(&path).map_err(ctx(path.display()))?;
+    let mut out = String::new();
+    for message in source.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
+        out += &format!("## {}\n", text(&message["role"]));
+        let content = text(&message["content"]);
+        if !content.trim().is_empty() {
+            out += &format!("{}\n", content.trim());
+        }
+        for call in message["tool_calls"].as_array().into_iter().flatten() {
+            let call = &call["function"];
+            out += &format!("-> {} {}\n", text(&call["name"]), text(&call["arguments"]));
+        }
+        out.push('\n');
+    }
+    // Not `print!`: `| head` closes the pipe early, and that is no reason to panic.
+    let _ = std::io::stdout().write_all(out.as_bytes());
+    Ok(ExitCode::SUCCESS)
 }

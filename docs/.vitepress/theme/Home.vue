@@ -5,9 +5,9 @@ import Animation from './Animation.vue'
 import Run from './Run.vue'
 
 const ways = [
-  ['Docker', 'docker run -d -v .:/work richage/doordie YOUR TASK'],
   ['npx', 'npx doordie YOUR TASK'],
   ['uvx', 'uvx doordie YOUR TASK'],
+  ['Docker', 'docker run -d -v .:/work richage/doordie YOUR TASK'],
   ['Cargo', 'cargo install doordie'],
 ]
 const way = ref(0)
@@ -54,7 +54,7 @@ async function copy() {
     <section class="split">
       <div>
         <h2>It stays in its box</h2>
-        <p>With Docker, the agents get one folder and nothing else of your disk. They work in the background, and the result is in your folder.</p>
+        <p>Every run works in a Docker container. The agents get one folder and nothing else of your disk. Close the terminal and come back when you like.</p>
         <a :href="withBase('/guide/safety')">Stay safe</a>
       </div>
       <Animation name="sandbox" alt="Agents work in the background in a Docker container. They share one folder with your computer and cannot reach the rest of the disk" :width="880" :height="460" />
@@ -77,7 +77,7 @@ async function copy() {
 
     <section class="last">
       <h2>One file, about a megabyte</h2>
-      <p>A single native program for Linux, macOS and Windows. It works with any OpenAI-compatible API and needs nothing else installed.</p>
+      <p>A single native program for Linux, macOS and Windows. It works with any OpenAI-compatible API. Docker keeps your files safe, and it can do without.</p>
       <a class="start" :href="withBase('/guide/start')">Get started</a>
     </section>
   </div></div>

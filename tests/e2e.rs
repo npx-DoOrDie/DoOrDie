@@ -254,6 +254,7 @@ impl World {
     fn command(&self, args: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_doordie"));
         command
+            .arg("--no-docker")
             .args(args.split(' '))
             .current_dir(&self.dir)
             .env("OPENAI_BASE_URL", format!("{}/v1/", self.url))
@@ -486,6 +487,106 @@ fn a_run_survives_errors() {
     // A limit still ends it.
     world.then("alpha", vec![echo()]);
     check(&world.run("--max-minutes 0.05 --agent alpha Work"), 4, "");
+}
+
+#[test]
+fn a_run_can_be_watched_and_told_from_outside() {
+    let wait = "while ! test -f go; do sleep 0.1; done";
+    let world = World::new(
+        "outside",
+        vec![(
+            "alpha",
+            vec![call(&[("shell", json!({"command": wait}))]), say("one"), say("two"), say("two")],
+        )],
+    );
+    world.write(".agents/agents/alpha.md", "You are alpha.");
+    assert_eq!(world.run("--status").status.code(), Some(1));
+    let child = world.command("--agent alpha --no-eval Work").spawn().unwrap();
+    while world.requests.lock().unwrap().is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let status = world.run("--status");
+    let status = String::from_utf8_lossy(&status.stdout).to_string();
+    assert!(status.contains("round 1, alpha works") && status.contains("alpha-1"), "{status}");
+    check(
+        &world.run("--send -- Use --blue"),
+        0,
+        "Sent. The lead reads it at its next step, or after --resume\n",
+    );
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    world.write("go", "");
+    check(&child.wait_with_output().unwrap(), 0, "one\n");
+    assert_eq!(world.asked("Message from the user: Use --blue"), 1);
+    let output = world.run("--transcript alpha-1");
+    let shown = String::from_utf8_lossy(&output.stdout).to_string();
+    assert!(shown.contains("-> shell {") && shown.contains("## assistant\none"), "{shown}");
+    assert_eq!(world.run("--transcript nobody").status.code(), Some(1));
+}
+
+/// A program that takes the place of Docker and writes down how it is called.
+#[cfg(unix)]
+#[test]
+fn works_in_docker_unless_told_otherwise() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new("docker", vec![("alpha", vec![say("end")])]);
+    world.write(".agents/agents/alpha.md", "You are alpha.");
+    world.write(
+        ".agents/mcp.json",
+        r#"{"mcpServers": {"x": {"url": "${MCP_URL}", "disabled": true}}}"#,
+    );
+    world.write(".env", "FROM_FILE=1");
+    world.write(
+        "bin/docker",
+        "#!/bin/sh\necho \"$@\" >> calls\ncase $1 in\nversion) test ! -f down ;;\nps) cat ps 2>/dev/null ;;\nlogs) echo result ;;\nwait) echo 4 ;;\nesac\n",
+    );
+    let program = world.dir.join("bin/docker");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", world.dir.join("bin").display(), std::env::var("PATH").unwrap());
+    let run = |args: &[&str]| {
+        let mut command = world.command("--");
+        let mut fresh = Command::new(command.get_program());
+        for (name, value) in command.get_envs() {
+            fresh.env(name, value.unwrap());
+        }
+        command = fresh;
+        command.args(args).current_dir(&world.dir).env("PATH", &path).env("MCP_URL", "u");
+        command.stdin(Stdio::null()).output().unwrap()
+    };
+    let calls = || std::fs::read_to_string(world.dir.join("calls")).unwrap();
+
+    // In a container, for example in CI, there is nothing to put into another one.
+    if std::path::Path::new("/.dockerenv").exists() {
+        return;
+    }
+    let output = run(&["--max-cost", "2", "--agent", "alpha", "Do", "-- it"]);
+    check(&output, 4, "result\n");
+    let calls_now = calls();
+    let start = calls_now.lines().find(|line| line.starts_with("run ")).unwrap();
+    assert!(start.contains(":/work ") && start.contains("-e OPENAI_API_KEY "), "{start}");
+    assert!(start.contains("-e MCP_URL ") && !start.contains("FROM_FILE"), "{start}");
+    assert!(start.contains("OPENAI_BASE_URL=http://host.docker.internal:"), "{start}");
+    let image = format!("richage/doordie:{}", env!("CARGO_PKG_VERSION"));
+    let end = format!("{image} --agent alpha --max-cost 2 -- Do -- it");
+    assert!(start.ends_with(&end), "{start}");
+
+    // A second run in the same folder would get in the way of the first.
+    world.write("ps", "doordie-x running\n");
+    let output = run(&["--agent", "alpha", "Work"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("at work in this folder already"));
+    check(&run(&["--stop"]), 0, "");
+    assert!(calls().contains("stop doordie-x"));
+    check(&run(&["--send", "Hello"]), 0, "");
+    assert!(calls().contains("exec doordie-x doordie --send -- Hello"));
+
+    // Nobody can be asked, so nothing starts without protection.
+    std::fs::remove_file(world.dir.join("ps")).unwrap();
+    world.write("down", "");
+    let output = run(&["--agent", "alpha", "--no-eval", "Work"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--no-docker"));
+    world.write(".agents/doordie.json", r#"{"docker": false}"#);
+    check(&run(&["--agent", "alpha", "--no-eval", "Work"]), 0, "end\n");
 }
 
 #[test]

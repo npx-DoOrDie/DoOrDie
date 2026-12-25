@@ -9,8 +9,13 @@ static COLOR: OnceLock<bool> = OnceLock::new();
 
 pub fn init(verbosity: u8) {
     let _ = VERBOSITY.set(verbosity);
-    let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    let wanted = std::io::stderr().is_terminal() || std::env::var_os("DOORDIE_COLOR").is_some();
+    let color = wanted && std::env::var_os("NO_COLOR").is_none();
     let _ = COLOR.set(color);
+}
+
+pub fn color() -> bool {
+    COLOR.get().copied().unwrap_or(false)
 }
 
 fn level() -> u8 {

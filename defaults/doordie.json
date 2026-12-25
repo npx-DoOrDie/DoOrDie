@@ -4,6 +4,8 @@
   "request": {},
   "shell": [],
   "disable": [],
+  "docker": true,
+  "docker_image": "",
   "limits": {
     "rounds": 0,
     "steps": 300,
