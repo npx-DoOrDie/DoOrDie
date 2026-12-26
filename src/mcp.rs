@@ -650,9 +650,11 @@ pub fn result_text(result: &Value, save: &dyn Fn(&str, &str) -> String) -> Res<S
     if result["isError"] == true { Err(text) } else { Ok(text) }
 }
 
+/// The address of a remote server. `https://` may be missing.
 fn url(config: &Value) -> Option<String> {
     let mut keys = ["url", "httpUrl", "serverUrl"].iter();
-    keys.find_map(|key| Some(config[key].as_str()?.to_string()))
+    let url = keys.find_map(|key| config[key].as_str())?;
+    Some(if url.contains("://") { url.to_string() } else { format!("https://{url}") })
 }
 
 /// Shown by `--list`.

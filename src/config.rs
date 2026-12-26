@@ -93,11 +93,39 @@ fn parse_env(source: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Names in `${NAME}` and `${NAME:-default}`.
+/// A variable in a text of `mcp.json`: `{env:NAME}` or `${NAME}`, both also with `:-default`.
+struct Reference<'a> {
+    before: &'a str,
+    name: &'a str,
+    default: Option<&'a str>,
+    after: &'a str,
+}
+
+impl<'a> Reference<'a> {
+    /// The first one in `text`.
+    fn find(text: &'a str) -> Option<Self> {
+        let openings = ["${", "{env:"].into_iter();
+        let (start, open) = openings.filter_map(|open| Some((text.find(open)?, open))).min()?;
+        let (inner, after) = text[start + open.len()..].split_once('}')?;
+        let (name, default) = match inner.split_once(":-") {
+            Some((name, default)) => (name, Some(default)),
+            None => (inner, None),
+        };
+        // `${env:NAME}` is how VS Code writes it.
+        let name = name.strip_prefix("env:").unwrap_or(name);
+        Some(Self { before: &text[..start], name, default, after })
+    }
+}
+
+/// Names of all variables that `text` refers to.
 fn references(text: &str) -> Vec<String> {
-    let parts = text.split("${").skip(1);
-    let names = parts.filter_map(|part| part.split_once('}')?.0.split(":-").next());
-    names.map(str::to_string).collect()
+    let mut names = Vec::new();
+    let mut rest = text;
+    while let Some(found) = Reference::find(rest) {
+        names.push(found.name.to_string());
+        rest = found.after;
+    }
+    names
 }
 
 /// Names of the variables in `.env`, so that agents know which credentials exist.
@@ -106,22 +134,16 @@ pub fn env_names(path: &Path) -> Vec<String> {
     parse_env(&source).into_iter().map(|(key, _)| key).collect()
 }
 
-/// Expands `${NAME}` and `${NAME:-default}`.
+/// Replaces every [`Reference`] by the value of its variable.
 pub fn expand(text: &str, var: &dyn Fn(&str) -> Option<String>) -> Res<String> {
     let mut out = String::new();
     let mut rest = text;
-    while let Some((before, after)) = rest.split_once("${") {
-        let Some((inner, tail)) = after.split_once('}') else {
-            break;
-        };
-        let (name, default) = match inner.split_once(":-") {
-            Some((name, default)) => (name, Some(default.to_string())),
-            None => (inner, None),
-        };
+    while let Some(Reference { before, name, default, after }) = Reference::find(rest) {
         out.push_str(before);
-        let value = var(name).filter(|value| !value.is_empty()).or(default);
+        let value = var(name).filter(|value| !value.is_empty());
+        let value = value.or_else(|| default.map(str::to_string));
         out.push_str(&value.ok_or_else(|| format!("environment variable {name} is not set"))?);
-        rest = tail;
+        rest = after;
     }
     Ok(out + rest)
 }
@@ -333,18 +355,30 @@ impl Config {
         names
     }
 
-    /// The servers of `mcp.json` with their configuration, or why they can't be used.
-    pub fn mcp(&self) -> Res<Vec<(String, Res<Value>)>> {
+    /// The content of `mcp.json`, if there is one.
+    pub fn mcp_file(&self) -> Res<Option<Value>> {
         let path = self.dir("mcp.json");
         if !path.exists() {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let source = std::fs::read_to_string(&path).map_err(ctx(path.display()))?;
-        let file: Value = serde_json::from_str(&source).map_err(ctx(path.display()))?;
-        let servers = file.get("mcpServers").or_else(|| file.get("servers"));
-        let servers = servers
-            .and_then(Value::as_object)
-            .ok_or_else(|| format!("{}: \"mcpServers\" is missing", path.display()))?;
+        serde_json::from_str(&source).map(Some).map_err(ctx(path.display()))
+    }
+
+    /// The part of `mcp.json` that lists the servers.
+    pub fn mcp_servers(file: &mut Value) -> Option<&mut Map<String, Value>> {
+        let key = if file.get("mcpServers").is_some() { "mcpServers" } else { "servers" };
+        file.get_mut(key)?.as_object_mut()
+    }
+
+    /// The servers of `mcp.json` with their configuration, or why they can't be used.
+    pub fn mcp(&self) -> Res<Vec<(String, Res<Value>)>> {
+        let Some(mut file) = self.mcp_file()? else {
+            return Ok(Vec::new());
+        };
+        let servers = Self::mcp_servers(&mut file).ok_or_else(|| {
+            format!("{}: \"mcpServers\" is missing", self.dir("mcp.json").display())
+        })?;
         Ok(servers
             .iter()
             .map(|(name, server)| {
@@ -454,7 +488,9 @@ mod tests {
         assert_eq!(expand("x${A}y${B:-2}", &var).unwrap(), "x1y2");
         assert!(expand("${B}", &var).is_err());
         assert_eq!(expand("$A ${", &var).unwrap(), "$A ${");
-        assert_eq!(references("a ${A} ${B:-2} ${D"), ["A", "B"]);
+        assert_eq!(expand("{env:A}{env:B:-2}${env:A} {A}", &var).unwrap(), "121 {A}");
+        assert!(expand("{env:B}", &var).is_err());
+        assert_eq!(references("a ${A} {env:C} ${B:-2} ${D"), ["A", "C", "B"]);
     }
 
     #[test]

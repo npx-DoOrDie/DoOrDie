@@ -4,10 +4,12 @@ mod agent;
 mod config;
 mod crypto;
 mod docker;
+mod link;
 mod llm;
 mod mcp;
 mod oauth;
 mod run;
+mod servers;
 mod sys;
 mod tools;
 mod ui;
@@ -30,13 +32,21 @@ const HELP: &str = "\
 Do or die: works on a task until an independent evaluator accepts the result.
 
 Usage: doordie [OPTIONS] TASK...
+       doordie [OPTIONS] URL
        doordie --resume [MORE INSTRUCTIONS...]
+       doordie mcp add NAME --url URL [--header NAME=VALUE]...
+       doordie mcp add NAME [--env NAME=VALUE]... COMMAND [ARGUMENTS...]
+       doordie mcp remove NAME
 
 Works in Docker, where agents reach only this folder. Ctrl+C or closing the
 terminal does not stop it.
 
 The task needs no quotes unless it contains shell characters such as ' $ & ? * ( ).
 Options come before the task. Without a task it is read from standard input.
+If the task is only a URL such as example.com/prompt, the text there is the task.
+
+MCP servers are kept in .agents/mcp.json. {env:NAME} in a value stands for a
+variable, for example --header \"Authorization=Bearer {env:TOKEN}\".
 
 Options:
   -m, --model NAME       Model for this run
@@ -104,6 +114,7 @@ struct Options {
     login: Option<String>,
     logout: Option<String>,
     show: Option<String>,
+    mcp: Option<servers::Edit>,
     verbosity: u8,
     help: bool,
     version: bool,
@@ -112,8 +123,10 @@ struct Options {
 fn parse(args: impl IntoIterator<Item = String>) -> Res<Options> {
     let mut options = Options { verbosity: 1, ..Options::default() };
     let mut args = args.into_iter().peekable();
+    let mut literal = false;
     while let Some(arg) = args.next_if(|arg| arg.starts_with('-') && arg.len() > 1) {
         if arg == "--" {
+            literal = true;
             break;
         }
         let (name, inline) = match arg.split_once('=') {
@@ -161,7 +174,12 @@ fn parse(args: impl IntoIterator<Item = String>) -> Res<Options> {
             _ => return Err(format!("unknown option {name}; see doordie --help")),
         }
     }
-    options.task = args.collect::<Vec<_>>().join(" ").trim().to_string();
+    let words: Vec<_> = args.collect();
+    if !literal && !options.send && !options.resume && servers::is_command(&words) {
+        options.mcp = Some(servers::parse(&words[1..])?);
+        return Ok(options);
+    }
+    options.task = words.join(" ").trim().to_string();
     if options.no_eval && options.agent.is_none() && !options.resume {
         return Err("--no-eval needs --agent, because the evaluator builds the team".into());
     }
@@ -390,6 +408,50 @@ fn logout(config: &Config, name: &str) -> Res<bool> {
     }
 }
 
+/// Adds an MCP server or removes it together with its sign-in.
+fn edit_servers(config: &Config, edit: servers::Edit) -> Res<()> {
+    if let Some(warning) = config.misnamed_mcp() {
+        ui::warn(&warning);
+    }
+    let (done, name, program) = match &edit {
+        servers::Edit::Add(name, server) => ("Added", name.clone(), text(&server["command"])),
+        servers::Edit::Remove(name) => ("Removed", name.clone(), String::new()),
+    };
+    let added = matches!(edit, servers::Edit::Add(..));
+    let path = servers::apply(config, edit)?;
+    println!("{done} {name} in {}", path.display());
+    if !added {
+        return logout(config, &name).map(drop);
+    }
+    ui::status("Test it with: doordie --list");
+    let plain = config.get("docker") != false && text(config.get("docker_image")).is_empty();
+    if plain && !program.is_empty() {
+        ui::status(&format!(
+            "Runs work in Docker, and the standard image is nearly empty. If it lacks {program}, \
+             see https://npx-doordie.github.io/DoOrDie/guide/safety#programs-for-mcp-servers"
+        ));
+    }
+    Ok(())
+}
+
+/// Replaces a task that is only an address by the text there. Agents open web pages themselves.
+fn follow_link(config: &Config, task: &mut String) -> Res<()> {
+    let Some(url) = link::address(task).filter(|_| !config.root.join(&*task).exists()) else {
+        return Ok(());
+    };
+    *task = match link::read(&llm::http(), &url)? {
+        Some(text) => {
+            ui::status(&format!("The task is the text at {url}"));
+            text
+        }
+        None => {
+            ui::status(&format!("{url} is no short plain text, so the agents open it themselves"));
+            util::fill(&config.prompt("linked"), &[("url", &url)])
+        }
+    };
+    Ok(())
+}
+
 /// Lines typed by the user become messages to the lead.
 fn listen(app: &Arc<App>) {
     if !std::io::stdin().is_terminal() {
@@ -433,6 +495,9 @@ fn start(mut options: Options) -> Res<ExitCode> {
             println!("Created {}", path.display());
         }
         return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(edit) = options.mcp.take() {
+        return edit_servers(&config, edit).map(|()| ExitCode::SUCCESS);
     }
     if options.list {
         return show_all(&config).map(|()| ExitCode::SUCCESS);
@@ -490,6 +555,8 @@ fn start(mut options: Options) -> Res<ExitCode> {
         options.task.clear();
         stdin.read_to_string(&mut options.task).map_err(ctx("standard input"))?;
         options.task = options.task.trim().to_string();
+    } else if !options.resume {
+        follow_link(&config, &mut options.task)?;
     }
     if options.task.is_empty() && !options.resume {
         eprint!("{HELP}");
@@ -609,6 +676,15 @@ mod tests {
         assert_eq!(options.limits, [("cost_usd", 1.5)]);
         assert_eq!(args("-- --help me").unwrap().task, "--help me");
         assert_eq!(args("-").unwrap().task, "-");
+    }
+
+    #[test]
+    fn commands_are_not_tasks() {
+        assert!(args("-C x mcp add a npx b").unwrap().mcp.is_some());
+        assert!(args("mcp list").is_err());
+        assert_eq!(args("-- mcp add a b").unwrap().task, "mcp add a b");
+        assert_eq!(args("--send mcp add a b").unwrap().task, "mcp add a b");
+        assert_eq!(args("mcp servers are slow").unwrap().task, "mcp servers are slow");
     }
 
     #[test]

@@ -84,6 +84,10 @@ fn serve(mut stream: TcpStream, script: &Script, requests: &Mutex<Vec<Value>>) {
             stream.write_all(answer.as_bytes()).unwrap();
             return;
         }
+        if let Some(answer) = file(&first) {
+            stream.write_all(answer.as_bytes()).unwrap();
+            return;
+        }
         let body: Value = serde_json::from_slice(&body).unwrap();
         let (status, answer) = if first.contains("/mcp") {
             mcp(&body, session)
@@ -108,6 +112,21 @@ fn serve(mut stream: TcpStream, script: &Script, requests: &Mutex<Vec<Value>>) {
         )
         .unwrap();
     }
+}
+
+/// What a task can link to.
+fn file(first: &str) -> Option<String> {
+    let (status, kind, content) = match first.split(' ').nth(1).unwrap() {
+        "/prompt" => ("200 X", "text/plain; charset=utf-8", "Count the\nsheep\n".to_string()),
+        "/page" => ("200 X", "Text/HTML", "<p>Count the goats</p>".to_string()),
+        "/long" => ("200 X", "text/plain", "goat ".repeat(50_000)),
+        "/missing" => ("404 X", "text/plain", "Not here".to_string()),
+        _ => return None,
+    };
+    Some(format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{content}",
+        content.len()
+    ))
 }
 
 /// The MCP server at /safe/mcp wants a token from the authorization server at /auth. The first
@@ -641,6 +660,62 @@ fn lists_whether_mcp_servers_work() {
     assert!(line("denied").contains("bad") && line("denied").contains("HTTP 403"));
     assert!(line("denied").contains("Token lacks a scope"));
     assert!(line("idle").contains("off"));
+}
+
+#[test]
+fn adds_and_removes_mcp_servers() {
+    let world = World::new("edit", vec![]);
+    let file = || std::fs::read_to_string(world.dir.join(".agents/mcp.json")).unwrap();
+    let add = |args: &[&str]| {
+        let mut command = world.command("mcp add");
+        command.args(args).env("MCP_TOKEN", "secret").output().unwrap()
+    };
+    let url = format!("{}/mcp", world.url);
+    let token = "Authorization=Bearer {env:MCP_TOKEN}";
+    let output = add(&["calc", "--url", &url, "--header", token]);
+    check(&output, 0, &String::from_utf8_lossy(&output.stdout));
+    assert!(file().contains("Bearer {env:MCP_TOKEN}"), "{}", file());
+    let list = world.command("--list").env("MCP_TOKEN", "secret").output().unwrap();
+    assert!(String::from_utf8_lossy(&list.stdout).contains("2 tools"));
+    let list = world.run("--list");
+    assert!(String::from_utf8_lossy(&list.stdout).contains("MCP_TOKEN is not set"));
+
+    // What people have written themselves stays, in its order.
+    world.write(".agents/mcp.json", r#"{"z": 1, "mcpServers": {"b": {"url": "u", "a": 0}}}"#);
+    let output = add(&["a", "npx", "-y", "pkg"]);
+    assert_eq!(output.status.code(), Some(0));
+    let expected =
+        r#"{"z":1,"mcpServers":{"b":{"url":"u","a":0},"a":{"command":"npx","args":["-y","pkg"]}}}"#;
+    let compact = |text: String| serde_json::from_str::<Value>(&text).unwrap();
+    assert_eq!(compact(file()), compact(expected.into()));
+    assert!(file().find("\"z\"") < file().find("\"mcpServers\""));
+    assert!(file().find("\"b\"") < file().find("\"command\""));
+
+    let output = add(&["b", "--url", "v"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("mcp remove b"));
+    world.write(".agents/auth/b.json", "{}");
+    assert_eq!(world.run("mcp remove b").status.code(), Some(0));
+    assert!(!file().contains("\"b\"") && !world.dir.join(".agents/auth/b.json").exists());
+    assert_eq!(world.run("mcp remove b").status.code(), Some(1));
+    assert_eq!(add(&["c"]).status.code(), Some(2));
+}
+
+#[test]
+fn reads_the_task_from_a_link() {
+    let world = World::new("link", vec![("alpha", vec![say("end"), say("end"), say("end")])]);
+    world.write(".agents/agents/alpha.md", "You are alpha.");
+    let run = |path: &str| world.run(&format!("--agent alpha --no-eval {}/{path}", world.url));
+    check(&run("prompt"), 0, "end\n");
+    assert_eq!(world.state()["task"], "Count the\nsheep");
+    // Agents open by themselves what is not a prompt.
+    for path in ["page", "long"] {
+        check(&run(path), 0, "end\n");
+        assert_eq!(world.asked(&format!("The task is described at {}/{path}.", world.url)), 1);
+    }
+    let output = run("missing");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("/missing: HTTP 404"));
 }
 
 #[test]

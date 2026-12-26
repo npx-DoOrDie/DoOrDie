@@ -25,6 +25,8 @@ Then run it in the folder where the agents should work. The task needs no quotes
 npx doordie YOUR TASK    # or: uvx doordie YOUR TASK
 ```
 
+The task can also be a text on the web: `npx doordie example.com/prompt`.
+
 It works in Docker, where agents reach only this folder. You can close the terminal, the run goes on.
 
 <p align="center"><a href="https://npx-doordie.github.io/DoOrDie/guide/safety"><picture>
@@ -37,6 +39,7 @@ It works in Docker, where agents reach only this folder. You can close the termi
 | Watch the agents | `npx doordie --logs` |
 | See progress and usage | `npx doordie --status` |
 | Tell the lead something | `npx doordie --send MESSAGE` |
+| Add an [MCP server](https://npx-doordie.github.io/DoOrDie/guide/mcp) | `npx doordie mcp add NAME --url example.com/mcp` |
 | Stop, and go on later | `npx doordie --stop`, `npx doordie --resume` |
 
 Without Node and Python, Docker alone is enough: `docker run -d -v .:/work richage/doordie YOUR TASK`.

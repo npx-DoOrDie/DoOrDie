@@ -19,11 +19,15 @@ Still open to them:
 - **This folder.** They can change and delete everything in it, so do not start in your home folder.
 - **The network**, with your `.env` and the variables that `mcp.json` names. Other variables of your shell stay outside.
 
-The image is plain Alpine with two small programs added, about 5 MB. Agents install what they need with `apk`. MCP servers that start with `npx` need Node first, so build an image for them:
+The image is plain Alpine with two small programs added, about 5 MB. Agents install what they need with `apk`.
+
+### Programs for MCP servers
+
+MCP servers start before any agent does, so the image must have their programs already. For servers that start with `npx` or `uvx`, build one with Node and uv:
 
 ```dockerfile
 FROM richage/doordie
-RUN apk add --no-cache nodejs npm
+RUN apk add --no-cache nodejs npm uv
 ```
 
 ```sh
@@ -35,6 +39,8 @@ Then set it in `.agents/doordie.json`:
 ```json
 { "docker_image": "my-doordie" }
 ```
+
+### Good to know
 
 A model server on your own computer works as well: `localhost` in `OPENAI_BASE_URL` is translated for the container. On Linux the server must listen on more than `127.0.0.1`, and files that agents create belong to root.
 

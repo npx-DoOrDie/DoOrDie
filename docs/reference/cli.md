@@ -2,10 +2,16 @@
 
 ```
 doordie [OPTIONS] TASK...
+doordie [OPTIONS] URL
 doordie --resume [MORE INSTRUCTIONS...]
+doordie mcp add NAME --url URL [--header NAME=VALUE]...
+doordie mcp add NAME [--env NAME=VALUE]... COMMAND [ARGUMENTS...]
+doordie mcp remove NAME
 ```
 
 Options come before the task. Everything after the first word of the task belongs to the task. Without a task it is read from standard input; `--` ends the options.
+
+If the task is only a URL, [the text there is the task](/guide/tasks#keep-the-task-in-a-file). `mcp` changes the list of [MCP servers](/guide/mcp).
 
 ## Options
 

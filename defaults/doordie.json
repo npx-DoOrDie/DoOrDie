@@ -33,6 +33,7 @@
       "Variables from .env, already set in the shell: {{env}}",
       "</environment>"
     ],
+    "linked": "The task is described at {{url}}. Open it before anything else.",
     "intake": [
       "Intake of a new task.",
       "",

@@ -36,6 +36,19 @@ What the team can try depends on what you give it. Useful for a goal like this o
 The run on the start page is a simulation. There is no promise that such a goal is reached, only that nobody claims it was when it was not.
 :::
 
+## Keep the task in a file
+
+A long task is easier to write in a file. Pass it on standard input, or give the address of a text on the web:
+
+```sh
+npx doordie < task.md
+npx doordie example.com/prompt
+```
+
+`doordie` downloads the text, and it becomes the task as if you had typed it, so use only addresses you trust. `https://` may be missing if a path follows the name of the site. If there is a web page instead of plain text, or more than 100 KB, the agents get the address and open it themselves.
+
+This works only if the address is the whole task. In `npx doordie Follow example.com/prompt`, it is up to the agents to open it.
+
 ## Set a budget
 
 ```sh

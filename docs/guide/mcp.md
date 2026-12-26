@@ -1,6 +1,25 @@
 # MCP servers
 
-MCP servers give agents tools for other services. List them in `.agents/mcp.json`:
+MCP servers give agents tools for other services. Add one by its address, or by the command that starts it:
+
+```sh
+npx doordie mcp add linear --url mcp.linear.app/mcp
+npx doordie mcp add example --url example.com/mcp --header "Authorization=Bearer {env:EXAMPLE_TOKEN}"
+npx doordie mcp add files npx -y @modelcontextprotocol/server-filesystem .
+npx doordie mcp add time --env TZ=UTC uvx mcp-server-time
+```
+
+An address without `http://` or `https://` means `https://`. `--header` and `--env` can be repeated and come before the command. `npx doordie mcp remove linear` removes a server and its sign-in.
+
+Check the result with `npx doordie --list`: it connects to every server and shows the number of tools, or why a server can't be used.
+
+::: warning
+Runs work in Docker, and the standard image has neither `npx` nor `uvx`. [Build an image that has them](./safety#programs-for-mcp-servers). Servers with an address work at once.
+:::
+
+## The file
+
+The servers are in `.agents/mcp.json`, which you can also edit yourself:
 
 ```json
 {
@@ -14,13 +33,13 @@ MCP servers give agents tools for other services. List them in `.agents/mcp.json
     },
     "example": {
       "url": "https://example.com/mcp",
-      "headers": { "Authorization": "Bearer ${EXAMPLE_TOKEN}" }
+      "headers": { "Authorization": "Bearer {env:EXAMPLE_TOKEN}" }
     }
   }
 }
 ```
 
-`${NAME}` takes a value from the environment or `.env`, `${NAME:-default}` has a fallback. Check the result with `npx doordie --list`: it connects to every server and shows the number of tools, or why a server can't be used.
+`{env:NAME}` takes a value from the environment or `.env`, `{env:NAME:-default}` has a fallback. The form `${NAME}` works too, but not on the command line: there your shell would replace it and put the secret itself into the file.
 
 ## Sign in with the browser
 
@@ -43,7 +62,7 @@ Most servers register `doordie` by themselves. For the others, register an app w
 ```json
 "oauth": {
   "clientId": "...",
-  "clientSecret": "${APP_SECRET}",
+  "clientSecret": "{env:APP_SECRET}",
   "callbackPort": 8976,
   "scopes": "read write"
 }
