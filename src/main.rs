@@ -535,7 +535,7 @@ fn start(mut options: Options) -> Res<ExitCode> {
             (None, None) => run::print_status(&config.dir("runs")),
         };
     }
-    oauth::set_attended(std::io::stdin().is_terminal() && std::io::stderr().is_terminal());
+    oauth::set_attended(docker::attended());
     if let Some(warning) = config.misnamed_mcp() {
         ui::warn(&warning);
     }

@@ -14,6 +14,8 @@ use std::time::Duration;
 const LABEL: &str = "doordie.folder";
 /// Set in the image. Tells that this process is the one inside.
 const INSIDE: &str = "DOORDIE_CONTAINER";
+/// Tells the container that someone watches its output and can answer.
+pub const ATTENDED: &str = "DOORDIE_ATTENDED";
 
 /// Whether this is a container already, ours or another one.
 pub fn inside() -> bool {
@@ -72,6 +74,12 @@ fn container_name(root: &Path) -> String {
     let mut hasher = DefaultHasher::new();
     root.hash(&mut hasher);
     format!("doordie-{folder}-{:06x}", hasher.finish() & 0xff_ffff)
+}
+
+/// Whether someone can answer questions: here, or at the terminal that started the container.
+pub fn attended() -> bool {
+    std::env::var_os(ATTENDED).is_some()
+        || (std::io::stdin().is_terminal() && std::io::stderr().is_terminal())
 }
 
 /// An address on this computer as the container sees it.
@@ -138,6 +146,10 @@ pub fn start(
     if ui::color() {
         command.args(["-e", "DOORDIE_COLOR=1"]);
     }
+    // The container has no terminal, but typed lines reach it through `--send`.
+    if !detach && attended() {
+        command.args(["-e", &format!("{ATTENDED}=1")]);
+    }
     // Docker reports a download on standard error; its output is the ID.
     let started = command.arg(&image).args(args).stdout(Stdio::null()).status();
     if !started.map_err(ctx("docker"))?.success() {
@@ -156,7 +168,7 @@ const HINT: &str = "The run goes on in the background. See --logs, --status, --s
 
 /// Lets the user decide. Nobody is moved out of the container without knowing.
 fn without(trouble: &str) -> Res<Start> {
-    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+    if !attended() {
         return Err(format!("{trouble}; use --no-docker to run without it"));
     }
     eprint!(
@@ -176,7 +188,7 @@ fn without(trouble: &str) -> Res<Start> {
 
 /// Shows a container's output until it ends or the user leaves. Typed lines go to the lead.
 fn follow(root: &Path, name: &str) -> Res<ExitCode> {
-    let attended = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let attended = attended();
     let works = running(root).as_deref() == Some(name);
     if attended && works {
         ui::status("Type a message to the lead, or press Ctrl+C to leave; the run goes on");

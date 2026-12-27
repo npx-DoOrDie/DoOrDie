@@ -199,18 +199,24 @@ fn oauth(
     ))
 }
 
+fn sign_in_page(output: &mut impl BufRead) -> String {
+    let (mut line, mut before) = (String::new(), String::new());
+    while !line.contains("/auth/authorize?") {
+        before.push_str(&std::mem::take(&mut line));
+        assert!(output.read_line(&mut line).unwrap() > 0, "no sign-in page: {before}");
+    }
+    line.trim().to_string()
+}
+
+fn parameter(page: &str, name: &str) -> String {
+    let start = page.find(&format!("{name}=")).unwrap() + name.len() + 1;
+    page[start..].split('&').next().unwrap().to_string()
+}
+
 /// Plays the browser: reads the address from `output` and answers it with `code`.
 fn browse(output: &mut impl BufRead, code: &str) -> String {
-    let mut line = String::new();
-    while !line.contains("/auth/authorize?") {
-        line.clear();
-        assert!(output.read_line(&mut line).unwrap() > 0, "no sign-in page");
-    }
-    let page = line.trim().to_string();
-    let get = |name: &str| {
-        let start = page.find(&format!("{name}=")).unwrap() + name.len() + 1;
-        page[start..].split('&').next().unwrap().to_string()
-    };
+    let page = sign_in_page(output);
+    let get = |name: &str| parameter(&page, name);
     let port =
         get("redirect_uri").split("%3A").last().unwrap().split("%2F").next().unwrap().to_string();
     let issuer = page.split("/authorize").next().unwrap().to_string();
@@ -761,6 +767,23 @@ fn signs_in_to_mcp_servers_in_the_browser() {
     // The token is used without a question, but the tool needs one more scope.
     check(&world.run("--agent alpha --no-eval Work"), 0, "end\n");
     assert_eq!(world.asked("the server wants a sign-in"), 1);
+
+    // A run in a container has no terminal: the address comes from the one that started it.
+    check(&world.run("--logout safe"), 0, "Signed out\n");
+    world.then("alpha", vec![say("again")]);
+    let mut run = world.command("--agent alpha --no-eval Work");
+    let mut child = run.env("DOORDIE_ATTENDED", "1").env("BROWSER", "no-browser").spawn().unwrap();
+    let mut errors = BufReader::new(child.stderr.take().unwrap());
+    let page = sign_in_page(&mut errors);
+    let issuer = page.split("/authorize").next().unwrap();
+    let address = format!(
+        "http://localhost/callback?code=c1&state={}&iss={issuer}",
+        parameter(&page, "state")
+    );
+    assert_eq!(world.run(&format!("--send {address}")).status.code(), Some(0));
+    check(&child.wait_with_output().unwrap(), 0, "again\n");
+    assert!(file.exists());
+    assert_eq!(world.asked("/callback?code="), 0, "the address is no message");
 
     // The token must not go to another address under the same name.
     let moved = json!({"mcpServers": {"safe": {"url": format!("{}/safe/mcp?x", world.url)}}});

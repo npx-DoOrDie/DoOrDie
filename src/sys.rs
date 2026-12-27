@@ -121,10 +121,10 @@ pub fn resolve_script(program: &str) -> Option<std::path::PathBuf> {
 
 pub fn command(program: &str) -> Command {
     #[cfg(windows)]
-    if let Some(file) = resolve_script(program) {
-        return Command::new(file);
-    }
+    let mut command = resolve_script(program).map_or_else(|| Command::new(program), Command::new);
+    #[cfg(not(windows))]
     let mut command = Command::new(program);
-    command.stdin(Stdio::null());
+    // Nobody answers the questions of a program that an agent starts.
+    command.stdin(Stdio::null()).env_remove(crate::docker::ATTENDED);
     command
 }

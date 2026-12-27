@@ -274,7 +274,7 @@ impl Auth {
         let (sender, receiver) = channel();
         *lock(&PASTE) = Some(sender.clone());
         ui::warn(&format!(
-            "{} wants you to sign in at {}. If no browser opens, open this address:\n{page}\nIf the browser runs on another computer and ends on a page that does not load, paste the address of that page here.",
+            "{} wants you to sign in at {}. If no browser opens, open this address:\n{page}\nIf the browser ends on a page that does not load, paste the address of that page here.",
             self.server,
             split_url(&authorize).0
         ));

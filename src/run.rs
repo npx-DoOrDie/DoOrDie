@@ -3,7 +3,7 @@
 use crate::agent::{App, FROM_USER, Handle, Status, list_all};
 use crate::config::{Agent, EVALUATOR};
 use crate::util::{Res, clip, ctx, fill, list, lock, one_line, text};
-use crate::{sys, ui};
+use crate::{oauth, sys, ui};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -447,7 +447,7 @@ pub fn collect_messages(app: &Arc<App>) {
             for file in files {
                 let Ok(message) = std::fs::read_to_string(&file) else { continue };
                 // First gone, then passed on: a file that stays would be read again and again.
-                if std::fs::remove_file(&file).is_ok() {
+                if std::fs::remove_file(&file).is_ok() && !oauth::offer(&message) {
                     add_wish(&app, message.trim());
                     ui::status(&format!("Message passed on: {}", one_line(&message, 200)));
                 }
