@@ -1,13 +1,14 @@
 //! Everything the user controls: settings, agents, skills and MCP servers in `.agents`.
 
-use crate::util::{Res, ctx, front_matter, glob, list, merge, text};
+use crate::util::{Res, ctx, front_matter, glob, list, lock, merge, text};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub const DIR: &str = ".agents";
 pub const EVALUATOR: &str = "evaluator";
 const SETTINGS: &str = include_str!("../defaults/doordie.json");
-const EVALUATOR_MD: &str = include_str!("../defaults/evaluator.md");
+pub const EVALUATOR_MD: &str = include_str!("../defaults/evaluator.md");
 
 /// Tool names other clients use, so that their agent files work unchanged.
 const ALIASES: [(&str, &str); 6] = [
@@ -60,17 +61,30 @@ pub fn allowed(patterns: Option<&Vec<String>>, names: &[&str]) -> bool {
     listed && !deny.iter().any(|p| hit(&p[1..]))
 }
 
-/// Loads `.env`; variables that are already set win.
-pub fn load_env(path: &Path) {
-    let Ok(source) = std::fs::read_to_string(path) else {
-        return;
-    };
-    for (key, value) in parse_env(&source) {
+/// The variables in a file such as `.env`.
+pub fn read_env(path: &Path) -> Vec<(String, String)> {
+    parse_env(&std::fs::read_to_string(path).unwrap_or_default())
+}
+
+/// The variables that come from files and not from the environment.
+static LOADED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn loaded() -> Vec<String> {
+    lock(&LOADED).clone()
+}
+
+/// Loads `.env` and returns the names it has set; variables that are already set win.
+pub fn load_env(path: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    for (key, value) in read_env(path) {
         if std::env::var_os(&key).is_none() {
             // Runs first thing in `main`, before any other thread exists.
-            unsafe { std::env::set_var(key, value) };
+            unsafe { std::env::set_var(&key, value) };
+            names.push(key);
         }
     }
+    lock(&LOADED).extend_from_slice(&names);
+    names
 }
 
 fn parse_env(source: &str) -> Vec<(String, String)> {
@@ -130,8 +144,7 @@ fn references(text: &str) -> Vec<String> {
 
 /// Names of the variables in `.env`, so that agents know which credentials exist.
 pub fn env_names(path: &Path) -> Vec<String> {
-    let source = std::fs::read_to_string(path).unwrap_or_default();
-    parse_env(&source).into_iter().map(|(key, _)| key).collect()
+    read_env(path).into_iter().map(|(key, _)| key).collect()
 }
 
 /// Replaces every [`Reference`] by the value of its variable.
@@ -209,14 +222,14 @@ impl Config {
         self.root.join(DIR).join(name)
     }
 
-    /// Creates the evaluator on the first run. `all` also writes the settings to edit.
-    pub fn init(&self, all: bool) -> Res<Vec<PathBuf>> {
-        let mut files = vec![(self.dir("agents").join("evaluator.md"), EVALUATOR_MD)];
-        if all {
-            files.push((self.dir("doordie.json"), SETTINGS));
-            files.push((self.dir("mcp.json"), "{\n  \"mcpServers\": {}\n}\n"));
-            std::fs::create_dir_all(self.dir("skills")).map_err(ctx("skills"))?;
-        }
+    /// Writes the built-in files, to edit them.
+    pub fn init(&self) -> Res<Vec<PathBuf>> {
+        let mut files = vec![
+            (self.dir("agents").join("evaluator.md"), EVALUATOR_MD),
+            (self.dir("doordie.json"), SETTINGS),
+            (self.dir("mcp.json"), "{\n  \"mcpServers\": {}\n}\n"),
+        ];
+        std::fs::create_dir_all(self.dir("skills")).map_err(ctx("skills"))?;
         files.retain(|(path, _)| !path.exists());
         for (path, content) in &files {
             if let Some(parent) = path.parent() {
@@ -227,7 +240,7 @@ impl Config {
         Ok(files.into_iter().map(|(path, _)| path).collect())
     }
 
-    /// Every agent file, or why it can't be used.
+    /// Every agent file, or why it can't be used. The evaluator is built in unless there is a file.
     pub fn agents(&self) -> Vec<(String, Res<Agent>)> {
         let mut found: Vec<_> = read_dir(&self.dir("agents"))
             .into_iter()
@@ -241,6 +254,9 @@ impl Config {
                 (name, agent)
             })
             .collect();
+        if !found.iter().any(|(name, _)| name.eq_ignore_ascii_case(EVALUATOR)) {
+            found.push((EVALUATOR.into(), self.parse_agent(EVALUATOR, EVALUATOR_MD)));
+        }
         found.sort_by(|a, b| a.0.cmp(&b.0));
         found
     }
@@ -508,8 +524,8 @@ mod tests {
     fn built_in_files_are_valid() {
         let dir = std::env::temp_dir().join(format!("doordie-config-{}", std::process::id()));
         let config = Config::load(&dir, &["tool:view".into()]).unwrap();
-        assert_eq!(config.init(true).unwrap().len(), 3);
-        assert!(config.init(true).unwrap().is_empty());
+        assert_eq!(config.init().unwrap().len(), 3);
+        assert!(config.init().unwrap().is_empty());
         let config = Config::load(&dir, &["tool:view".into()]).unwrap();
         assert!(config.off("tool", "view") && !config.off("tool", "shell"));
         assert_eq!(config.agent("Evaluator").unwrap().name, EVALUATOR);

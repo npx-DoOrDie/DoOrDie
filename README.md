@@ -29,7 +29,7 @@ The task can also be a text on the web: `npx doordie example.com/prompt`.
 
 It first shows its settings and checks that the model answers. Then it works in Docker, where agents reach only this folder. You can close the terminal, the run goes on.
 
-Press Enter to open the run in your browser. There you see every command and its output, write to the agents, edit their files and sign in to MCP servers.
+`npx doordie` alone opens the web client: type a task, watch every command, write to the agents, sign in to MCP servers, stop and resume. Several tasks can work at the same time. There is also a [desktop app](https://github.com/npx-DoOrDie/DoOrDie/releases/latest) that stays in the menu bar.
 
 <p align="center"><a href="https://npx-doordie.github.io/DoOrDie/guide/safety"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://npx-doordie.github.io/DoOrDie/sandbox-dark.svg">
@@ -39,6 +39,7 @@ Press Enter to open the run in your browser. There you see every command and its
 | To | Run |
 | --- | --- |
 | Watch and steer in the browser | `npx doordie --web` |
+| List all runs, and choose one | `npx doordie --runs`, `--id 2` |
 | Watch in the terminal | `npx doordie --logs` |
 | See progress and usage | `npx doordie --status` |
 | Tell the lead something | `npx doordie --send MESSAGE` |

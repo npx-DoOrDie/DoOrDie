@@ -291,6 +291,8 @@ impl World {
             .env("OPENAI_BASE_URL", format!("{}/v1/", self.url))
             .env("OPENAI_API_KEY", "k")
             .env("OPENAI_MODEL", "m")
+            .env("DOORDIE_HOME", self.dir.join("home"))
+            .env("BROWSER", "true")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -313,7 +315,9 @@ impl World {
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.is_dir())
             .collect();
-        runs.sort();
+        runs.sort_by_key(|path| {
+            path.file_name().unwrap().to_str().unwrap().parse::<u64>().unwrap()
+        });
         let file = std::fs::read(runs.pop().unwrap().join("state.json")).unwrap();
         serde_json::from_slice(&file).unwrap()
     }
@@ -389,7 +393,8 @@ fn works_until_the_evaluator_accepts() {
     assert_eq!(world.asked("there is no agent"), 1);
     assert_eq!(world.asked("Get 20 USDC by any means"), 7);
     assert_eq!(world.asked("too short"), 3);
-    assert!(world.dir.join(".agents/agents/evaluator.md").exists());
+    // The built-in evaluator is used, so that it improves with every version.
+    assert!(!world.dir.join(".agents/agents/evaluator.md").exists());
 }
 
 #[test]
@@ -602,18 +607,19 @@ fn works_in_docker_unless_told_otherwise() {
     assert!(start.contains("OPENAI_BASE_URL=http://host.docker.internal:"), "{start}");
     assert!(start.contains("-p 127.0.0.1:") && start.contains("-e DOORDIE_WEB "), "{start}");
     let image = format!("richage/doordie:{}", env!("CARGO_PKG_VERSION"));
-    let end = format!("{image} --agent alpha --max-cost 2 -- Do -- it");
-    assert!(start.ends_with(&end), "{start}");
+    assert!(start.ends_with(&format!("{image} --resume --id 1")), "{start}");
+    let state = world.state();
+    assert_eq!((&state["task"], &state["lead"]), (&json!("Do -- it"), &json!("alpha")));
+    assert_eq!(state["options"]["limits"]["cost_usd"], 2.0);
 
-    // A second run in the same folder would get in the way of the first.
-    world.write("ps", "doordie-x running\n");
-    let output = run(&["--agent", "alpha", "Work"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("at work in this folder already"));
-    check(&run(&["--stop"]), 0, "");
+    // A second run gets a number and a container of its own.
+    world.write("ps", "doordie-x running 1\ndoordie-old exited 7\n");
+    check(&run(&["--detach", "--agent", "alpha", "Work"]), 0, "2\n");
+    assert!(calls().contains("rm doordie-old") && !calls().contains("rm doordie-x"));
+    assert!(calls().contains("--resume --id 2"));
+    check(&run(&["--stop", "--id", "1"]), 0, "");
     assert!(calls().contains("stop doordie-x"));
-    check(&run(&["--send", "Hello"]), 0, "");
-    assert!(calls().contains("exec doordie-x doordie --send -- Hello"));
+    assert_eq!(run(&["--stop", "--id", "2"]).status.code(), Some(1), "it is not at work");
 
     // Nobody can be asked, so nothing starts without protection.
     std::fs::remove_file(world.dir.join("ps")).unwrap();
@@ -651,7 +657,7 @@ fn checks_the_provider_before_anything_starts() {
     assert!(errors.contains("Too many requests"), "{errors}");
 }
 
-/// Sends a request to the page of a run, and returns the status and the body.
+/// Sends a request to the web client's server, and returns the status and the body.
 fn page(port: &str, token: &str, request: &str, body: &str) -> (String, String) {
     let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
     write!(
@@ -666,65 +672,154 @@ fn page(port: &str, token: &str, request: &str, body: &str) -> (String, String) 
     (head.split(' ').nth(1).unwrap().to_string(), body.to_string())
 }
 
+/// The server of the web client, which ends with the test.
+struct Hub {
+    port: String,
+    token: String,
+}
+
+impl Hub {
+    fn new(world: &World) -> Self {
+        let address = String::from_utf8(world.run("--serve").stdout).unwrap();
+        let (port, token) =
+            address.trim().split_once("localhost:").unwrap().1.split_once("/#").unwrap();
+        Self { port: port.into(), token: token.into() }
+    }
+
+    fn get(&self, path: &str) -> (String, Value) {
+        let (status, body) = page(&self.port, &self.token, &format!("GET /api/{path}"), "");
+        (status, serde_json::from_str(&body).unwrap())
+    }
+
+    fn post(&self, path: &str, body: Value) -> (String, Value) {
+        let request = format!("POST /api/{path}");
+        let (status, body) = page(&self.port, &self.token, &request, &body.to_string());
+        (status, serde_json::from_str(&body).unwrap())
+    }
+
+    /// Asks until the answer is as wanted.
+    fn until(&self, path: &str, good: impl Fn(&Value) -> bool) -> Value {
+        for _ in 0..400 {
+            let answer = self.get(path).1;
+            if good(&answer) {
+                return answer;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{path}: {}", self.get(path).1);
+    }
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        if TcpStream::connect(format!("127.0.0.1:{}", self.port)).is_ok() {
+            let _ = self.post("quit", json!({}));
+        }
+    }
+}
+
 #[test]
-fn a_run_can_be_steered_in_the_browser() {
+fn runs_can_be_started_steered_and_resumed_in_the_browser() {
+    let wait = || call(&[("agent_wait", json!({"seconds": 60}))]);
     let world = World::new(
         "page",
-        vec![("alpha", vec![call(&[("agent_wait", json!({"seconds": 60}))]), say("end")])],
+        vec![
+            ("alpha", vec![wait(), say("end")]),
+            ("the evaluator", vec![decide("reject", "Which color?", "")]),
+        ],
     );
     world.write(".agents/agents/alpha.md", "You are alpha.");
-    let mut child = world.command("--agent alpha --no-eval Work").spawn().unwrap();
-    let mut errors = BufReader::new(child.stderr.take().unwrap());
-    let mut line = String::new();
-    while !line.contains("http://localhost:") {
-        line.clear();
-        assert!(errors.read_line(&mut line).unwrap() > 0, "no page");
-    }
-    let (port, token) = line.trim().split_once("localhost:").unwrap().1.split_once("/#").unwrap();
-    let get = |path: &str| page(port, token, &format!("GET {path}"), "");
-    let post =
-        |path: &str, body: Value| page(port, token, &format!("POST {path}"), &body.to_string());
-
+    let hub = Hub::new(&world);
+    let port = &*hub.port;
+    let address = format!("http://localhost:{port}/#{}\n", hub.token);
+    check(&world.run("--serve"), 0, &address); // there is only one
     assert_eq!(page(port, "", "GET /", "").0, "200");
-    assert_eq!(page(port, "wrong", "GET /api/state", "").0, "401");
+    assert_eq!(page(port, "wrong", "GET /api/hub", "").0, "401");
     let mut other = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
     write!(other, "GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n").unwrap();
     let mut answer = String::new();
     other.read_to_string(&mut answer).unwrap();
     assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
 
-    while !get("/api/events").1.contains("agent_wait") {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let state: Value = serde_json::from_str(&get("/api/state").1).unwrap();
+    // The key can be set, but never be read.
+    let folder = world.dir.display().to_string();
+    assert_eq!(hub.post("setup", json!({"OPENAI_API_KEY": "secret"})).0, "200");
+    let (_, setup) = hub.get(&format!("setup?folder={folder}"));
+    assert_eq!(setup["settings"]["OPENAI_MODEL"], json!({"value": "m", "from": "environment"}));
+    assert!(!setup.to_string().contains("secret"), "{setup}");
+
+    // One run comes from the terminal, and the other one from the browser at the same time.
+    let id = String::from_utf8(world.run("--detach --agent alpha --no-eval Work").stdout).unwrap();
+    assert_eq!(id, "1\n");
+    let task = json!({"folder": folder, "docker": false, "task": "Paint it", "max_cost": "3"});
+    let (status, started) = hub.post("start", task);
+    assert_eq!((&*status, &started["id"]), ("200", &json!(2)), "{started}");
+    let (first, second) = (format!("folder={folder}&id=1"), format!("folder={folder}&id=2"));
+    hub.until(&format!("events?{first}"), |events| events.to_string().contains("agent_wait"));
+    let (_, state) = hub.get(&format!("state?{first}"));
     assert_eq!((&state["live"], &state["run"]["task"]), (&json!(true), &json!("Work")));
     assert_eq!(state["agents"][0]["status"], "working");
 
     // Only the user's own files can be changed, and only to something usable.
-    let file = |name: &str, text: &str| post("/api/file", json!({"name": name, "text": text})).0;
+    let file = |name: &str, text: &str| {
+        hub.post(&format!("file?{first}"), json!({"name": name, "text": text})).0
+    };
     assert_eq!(file("agents/alpha.md", "You are alpha, again."), "200");
     assert_eq!(file("doordie.json", "{"), "400");
     assert_eq!(file("../.env", "A=1"), "400");
     assert_eq!(file("agents/../../x.md", "A"), "400");
-    assert!(get("/api/file?name=agents%2Falpha.md").1.contains("again"));
+    let read = |name: &str| hub.get(&format!("file?{first}&name={name}"));
+    assert!(read("agents%2Falpha.md").1.to_string().contains("again"));
+    assert!(read("agents/evaluator.md").1.to_string().contains("You are the evaluator"));
     #[cfg(unix)]
     {
         world.write("outside.md", "secret");
         let link = world.dir.join(".agents/agents/link.md");
         std::os::unix::fs::symlink(world.dir.join("outside.md"), &link).unwrap();
-        assert_eq!(get("/api/file?name=agents/link.md").0, "400");
+        assert_eq!(read("agents/link.md").0, "400");
         std::fs::remove_file(link).unwrap();
     }
 
-    assert_eq!(post("/api/stop_agent", json!({"id": "alpha-1"})).0, "400", "the lead goes on");
-    assert_eq!(post("/api/message", json!({"to": "alpha-1", "text": "Use blue"})).0, "200");
-    // The run waits for an open page to hear about its end.
-    while !get("/api/state").1.contains("\"kind\":\"done\"") {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    assert!(get("/api/events").1.contains("Done."));
-    check(&child.wait_with_output().unwrap(), 0, "end\n");
+    let post = |path: &str, run: &str, body: Value| hub.post(&format!("{path}?{run}"), body);
+    let refused = post("stop_agent", &first, json!({"id": "alpha-1"})).0;
+    assert_eq!(refused, "400", "the lead goes on");
+    assert_eq!(post("delete", &first, json!({})).0, "400", "it is at work");
+    assert_eq!(post("message", &first, json!({"to": "alpha-1", "text": "Use blue"})).0, "200");
+    let ended = hub.until(&format!("state?{first}"), |state| state["live"] == false);
+    assert_eq!(ended["outcome"], json!({"kind": "done", "text": "end"}));
     assert_eq!(world.asked("Message from the user: Use blue"), 1);
+
+    // An answer to a rejected task is given where the question was read.
+    let ended = hub.until(&format!("state?{second}"), |state| state["live"] == false);
+    assert_eq!(ended["outcome"], json!({"kind": "rejected", "text": "Which color?"}));
+    let error = post("resume", &second, json!({"docker": false, "task": ""}));
+    assert!(error.0 == "400" && error.1["error"].as_str().unwrap().contains("ended"), "{error:?}");
+    world.then("the evaluator", vec![decide("start", "go", "alpha"), decide("accept", "ok", "")]);
+    world.then("alpha", vec![wait(), say("painted")]);
+    let (status, resumed) = post("resume", &second, json!({"docker": false, "task": "Blue"}));
+    assert_eq!((&*status, &resumed["id"]), ("200", &json!(2)), "{resumed}");
+    hub.until(&format!("events?{second}"), |events| events.to_string().contains("agent_wait"));
+    // By the evaluator and by the lead.
+    assert_eq!(world.asked("Added later by the user: Blue"), 2);
+    assert_eq!(world.state()["options"]["limits"]["cost_usd"], 3.0, "kept from the start");
+    assert_eq!(world.run("--resume --id 2").status.code(), Some(1), "it is at work");
+    assert_eq!(post("stop", &second, json!({})).0, "200");
+    let stopped = hub.until(&format!("state?{second}"), |state| state["live"] == false);
+    assert_eq!(stopped["outcome"]["kind"], "unfinished");
+
+    // Everything can be ended at once, and goes on later.
+    world.then("alpha", vec![wait()]);
+    assert_eq!(post("resume", &second, json!({"docker": false, "task": ""})).0, "200");
+    assert_eq!(hub.post("stop_all", json!({})).1["stopped"], 1);
+    assert_eq!(hub.get(&format!("state?{second}")).1["live"], false);
+
+    let runs = String::from_utf8(world.run("--runs").stdout).unwrap();
+    assert!(runs.contains("1  accepted   Work") && runs.contains("2  stopped    Paint"), "{runs}");
+    assert_eq!(post("delete", &first, json!({})).0, "200");
+    assert_eq!(hub.get("hub").1["runs"].as_array().unwrap().len(), 1);
+    check(&world.run("--quit"), 0, "");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(TcpStream::connect(format!("127.0.0.1:{port}")).is_err(), "the server has left");
 }
 
 #[test]

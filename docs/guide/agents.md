@@ -44,7 +44,7 @@ request: {"reasoning": {"effort": "high"}}
 
 ## The evaluator
 
-`evaluator.md` is created on the first run and then belongs to you. Change how strict it is, how it builds teams, or give it a stronger `model` than the others. Delete the file to get the original back.
+The evaluator is built in and improves with every version. To change it, edit `evaluator.md` in the web client under **Files**, or write it with `--init`. Then your file is used: change how strict it is, how it builds teams, or give it a stronger `model` than the others. Delete the file to get the original back.
 
 The evaluator is read once, when the run starts. Agents can't soften their own judge while they work.
 

@@ -10,49 +10,148 @@
 <script src="/app.js" type="module"></script>
 </head>
 <body>
-<header>
-  <img src="/icon.svg" alt="" width="24" height="24">
-  <h1 id="headline" aria-live="polite">Connecting…</h1>
-  <svg id="pulse" viewBox="0 0 120 24" preserveAspectRatio="none" role="img" aria-label="Activity of the last two minutes"><polyline points="0,22 120,22"/></svg>
-  <span id="usage"></span>
-  <button id="theme" type="button"></button>
-  <button id="stop" type="button" class="danger" hidden>Stop</button>
-</header>
-<div id="notices" aria-live="assertive"></div>
-<nav aria-label="Views">
-  <div id="views"></div>
-  <h2>Agents</h2>
-  <div id="agents"></div>
-</nav>
-<main>
-  <section id="activity">
-    <div class="bar">
-      <h2 id="title"></h2>
-      <button id="stop-agent" type="button" class="danger" hidden>Stop agent</button>
-      <input id="filter" type="search" placeholder="Filter" aria-label="Filter the activity" autocomplete="off">
+<svg hidden>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5M10.5 11v5M13.5 11v5"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 18V6.5a1 1 0 0 1 1-1H9l2.2 2.5h8.3a1 1 0 0 1 1 1V18a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M9 14L4.5 9.5 9 5M5 9.5h9a5 5 0 0 1 5 5V19"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.5l7 2.5v5.5c0 4.3-2.8 7.4-7 9-4.2-1.6-7-4.7-7-9V6z"/><path d="M9 12l2.2 2.2L15.2 10"/></symbol>
+  <symbol id="i-open-shield" viewBox="0 0 24 24"><path d="M12 3.5l7 2.5v5.5c0 4.3-2.8 7.4-7 9-4.2-1.6-7-4.7-7-9V6z"/><path d="M12 8.5v4M12 15.6v.1"/></symbol>
+  <symbol id="i-model" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3.5V7M14 3.5V7M10 17v3.5M14 17v3.5M3.5 10H7M3.5 14H7M17 10h3.5M17 14h3.5"/></symbol>
+  <symbol id="i-budget" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M14.8 9.2c-.6-.9-1.6-1.3-2.8-1.3-1.6 0-2.8.8-2.8 2s1.1 1.8 2.8 2.1 2.9.9 2.9 2.2-1.3 2-2.9 2c-1.3 0-2.4-.5-3-1.4M12 6.3v11.4"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M15.5 15.5L20 20"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l3 7 4-14 3 7h4"/></symbol>
+  <symbol id="i-overview" viewBox="0 0 24 24"><path d="M9.5 6.5H20M9.5 12H20M9.5 17.5H20M4 6.5l1 1 2-2M4 12l1 1 2-2M4 17.5l1 1 2-2"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3.5h8l4.5 4.5v12a.5.5 0 0 1-.5.5H6a.5.5 0 0 1-.5-.5V4a.5.5 0 0 1 .5-.5zM13.5 3.5V8.5h5"/></symbol>
+  <symbol id="i-auto" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="11.5" rx="2"/><path d="M9 20h6M12 16.5V20"/></symbol>
+  <symbol id="i-light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.8"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6L7 7M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/></symbol>
+  <symbol id="i-dark" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 6.5v11M15 6.5v11"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4L3 19.5h18zM12 10v4.5M12 17v.1"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15.5" r="4"/><path d="M11 12.5l8-8M16 7.5l2.5 2.5"/></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24"><path d="M13.5 4.5h6v6M19.5 4.5L11 13M17 13.5V19H5V7h5.5"/></symbol>
+  <symbol id="i-shell" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5M12.5 17.5H19"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4.5 19.5l1-4L16 5l3 3L8.5 18.5z"/></symbol>
+  <symbol id="i-view" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></symbol>
+  <symbol id="i-skill" viewBox="0 0 24 24"><path d="M12 6.5C10 5 7 4.5 4 5v13c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5zM12 6.5v13"/></symbol>
+  <symbol id="i-agent" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 19.5c.6-3.7 3.3-5.5 7-5.5s6.4 1.8 7 5.5"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3.5V8M15 3.5V8M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0zM12 17v3.5"/></symbol>
+  <symbol id="i-message" viewBox="0 0 24 24"><path d="M4.5 5.5h15v10.5h-8L7 19.5V16H4.5z"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
+</svg>
+
+<aside id="side">
+  <div class="brand"><img src="/icon.svg" alt="" width="26" height="26"><strong>doordie</strong></div>
+  <button id="new" type="button" class="wide" data-icon="plus">New task</button>
+  <nav id="runs" aria-label="Tasks"></nav>
+  <button id="stop-all" type="button" class="danger" data-icon="stop" hidden>Stop all</button>
+  <div class="foot">
+    <button id="open-settings" type="button" class="quiet" data-icon="settings">Settings</button>
+    <button id="theme" type="button" class="quiet icon"></button>
+  </div>
+</aside>
+<button id="shade" type="button" aria-label="Close the list of tasks" tabindex="-1"></button>
+
+<main id="main" class="home">
+  <header>
+    <button id="menu" type="button" class="quiet icon" data-icon="menu" aria-label="Tasks"></button>
+    <span id="badge"></span>
+    <h1 id="headline" aria-live="polite"></h1>
+    <svg id="pulse" viewBox="0 0 120 24" preserveAspectRatio="none" role="img" aria-label="Activity of the last two minutes"><polyline points="0,22 120,22"/></svg>
+    <span id="usage"></span>
+    <button id="stop" type="button" class="danger" data-icon="stop">Stop</button>
+    <button id="delete" type="button" class="danger" data-icon="trash">Delete</button>
+  </header>
+  <div class="bar" id="tabs">
+    <div class="segments" role="group" aria-label="Views">
+      <button type="button" data-view="activity" data-icon="activity">Activity</button>
+      <button type="button" data-view="overview" data-icon="overview">Overview</button>
+      <button type="button" data-view="files" data-icon="file">Files</button>
     </div>
-    <div id="feed" tabindex="0">
+    <label class="field" id="find"><svg><use href="#i-search"/></svg><input id="filter" type="search" placeholder="Filter" aria-label="Filter the activity" autocomplete="off"></label>
+  </div>
+  <div id="notices" aria-live="polite"></div>
+
+  <section id="activity">
+    <div id="agents" role="group" aria-label="Agents"></div>
+    <div id="feed" tabindex="0" role="log" aria-label="Activity">
       <button id="earlier" type="button" hidden>Show earlier activity</button>
       <div id="entries"></div>
       <p id="empty">Nothing has happened yet.</p>
     </div>
-    <button id="latest" type="button" hidden>Latest ↓</button>
-    <form id="composer">
-      <textarea id="message" rows="1" aria-describedby="note"></textarea>
-      <button type="submit">Send</button>
-      <p id="note"></p>
-    </form>
+    <button id="latest" type="button" data-icon="down" hidden><span></span></button>
   </section>
   <section id="overview" hidden></section>
   <section id="files" hidden>
     <div class="bar">
       <select id="file" aria-label="File"></select>
       <span id="saved" aria-live="polite"></span>
-      <button id="save" type="button">Save</button>
+      <button id="save" type="button" data-icon="check">Save</button>
     </div>
     <textarea id="editor" spellcheck="false" aria-label="Content of the file"></textarea>
     <p class="hint">Agents that start from now on use the new version. The evaluator and doordie.json are read when a run starts or resumes.</p>
   </section>
+
+  <div id="dock">
+    <h2 id="welcome">What should get done?</h2>
+    <div id="outcome"></div>
+    <form id="composer">
+      <textarea id="message" rows="1" aria-describedby="note"></textarea>
+      <div class="tools">
+        <button id="folder" type="button" class="chip" data-icon="folder"><span></span></button>
+        <button id="sandbox" type="button" class="chip"></button>
+        <label class="chip" id="model-field" title="Model"><svg><use href="#i-model"/></svg><input id="model" aria-label="Model" autocomplete="off" spellcheck="false"></label>
+        <label class="chip" id="budget-field" title="The run stops when it has cost this much"><svg><use href="#i-budget"/></svg><input id="budget" inputmode="decimal" aria-label="Budget in US dollars" autocomplete="off"></label>
+        <button id="stop-agent" type="button" class="chip danger" data-icon="stop">Stop agent</button>
+        <button id="send" type="submit"></button>
+      </div>
+    </form>
+    <p id="note" aria-live="polite"></p>
+  </div>
 </main>
+
+<dialog id="settings" aria-labelledby="settings-title">
+  <form method="dialog">
+    <h2 id="settings-title">Provider</h2>
+    <p class="hint">Any API that is compatible with OpenAI. A folder with its own .env uses that instead.</p>
+    <label>API key<input id="set-key" type="password" autocomplete="off"></label>
+    <label>Address<input id="set-url" type="url" autocomplete="off"></label>
+    <label>Model<input id="set-model" autocomplete="off" spellcheck="false"></label>
+    <p class="problem" aria-live="assertive"></p>
+    <div class="actions">
+      <a id="get-key" target="_blank" rel="noreferrer">Get a key</a>
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button id="save-settings" type="button" class="main">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="picker" aria-labelledby="picker-title">
+  <form method="dialog">
+    <h2 id="picker-title">Folder for the task</h2>
+    <p class="hint">In Docker, agents reach this folder and nothing else on your disk.</p>
+    <div class="path">
+      <button id="parent" type="button" class="icon" data-icon="up" aria-label="Up one folder"></button>
+      <input id="path" aria-label="Path" autocomplete="off" spellcheck="false">
+    </div>
+    <div id="folders"></div>
+    <div class="path">
+      <input id="new-folder" placeholder="Name of a new folder" aria-label="Name of a new folder" autocomplete="off">
+      <button id="create" type="button" data-icon="plus">Create</button>
+    </div>
+    <p class="problem" aria-live="assertive"></p>
+    <div class="actions">
+      <button value="cancel">Cancel</button>
+      <button id="choose" type="button" class="main">Use this folder</button>
+    </div>
+  </form>
+</dialog>
 </body>
 </html>

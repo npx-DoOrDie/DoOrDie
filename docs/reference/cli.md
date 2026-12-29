@@ -1,15 +1,16 @@
 # Command line
 
 ```
+doordie
 doordie [OPTIONS] TASK...
 doordie [OPTIONS] URL
-doordie --resume [MORE INSTRUCTIONS...]
+doordie --resume [--id N] [MORE INSTRUCTIONS...]
 doordie mcp add NAME --url URL [--header NAME=VALUE]...
 doordie mcp add NAME [--env NAME=VALUE]... COMMAND [ARGUMENTS...]
 doordie mcp remove NAME
 ```
 
-Options come before the task. Everything after the first word of the task belongs to the task. Without a task it is read from standard input; `--` ends the options.
+Options come before the task. Everything after the first word of the task belongs to the task. Without a task, `doordie` opens the [web client](/guide/start#in-the-browser), or reads the task from standard input if there is no terminal; `--` ends the options.
 
 If the task is only a URL, [the text there is the task](/guide/tasks#keep-the-task-in-a-file). `mcp` changes the list of [MCP servers](/guide/mcp).
 
@@ -26,34 +27,38 @@ If the task is only a URL, [the text there is the task](/guide/tasks#keep-the-ta
 | `--max-minutes N` | Stop after this time |
 | `--max-tokens N` | Stop after this many tokens |
 | `--stop-on-error` | Stop when the lead or the evaluator fails, instead of [trying again](/guide/long-runs#errors) |
-| `-r`, `--resume` | Continue the latest run in this folder |
-| `-d`, `--detach` | Start in the background and return at once |
+| `-r`, `--resume` | Continue a run with the options it had |
+| `-d`, `--detach` | Start in the background and print the number of the run |
 | `--no-docker` | [Work directly on this computer](/guide/safety#without-docker), with all your rights |
 | `-C`, `--dir DIR` | Work in this folder |
 | `--init` | Write all default files into `.agents`, to edit them |
 | `--list` | Show agents, skills and tools, and test the connection to each MCP server |
-| `--login SERVER` | Sign in to an MCP server in the browser |
+| `--login SERVER` | Sign in to an MCP server before a run needs it |
 | `--logout SERVER` | Forget the sign-in |
 | `--show NAME` | Print exactly what an agent sends to the model |
+| `--serve` | Start the server of the web client and print its address |
+| `--quit` | Stop the runs of all folders and the server of the web client |
 | `-v`, `--verbose` | Show tool output as well |
 | `-q`, `--quiet` | Print only the result, warnings and errors |
 | `-h`, `--help` | Show the help |
 | `-V`, `--version` | Show the version |
 
-## The run in this folder
+## The runs in this folder
 
 | Option | Meaning |
 | --- | --- |
+| `--runs` | List them with their numbers |
+| `--id N` | Choose [one of several](/guide/long-runs#several-runs) for `--resume` and for the options below |
 | `--web` | Open it [in the browser](/guide/start#in-the-browser); before a task, open it from the start |
-| `--logs` | Show what the agents do, in Docker only; <kbd>Ctrl</kbd>+<kbd>C</kbd> leaves the run working |
+| `--logs` | Show what the agents do, for runs in Docker or in the background; <kbd>Ctrl</kbd>+<kbd>C</kbd> leaves the run working |
 | `--status` | Show state, criteria, decisions, agents and usage |
 | `--transcript ID` | Show the whole conversation of an agent, for example `evaluator-1` |
 | `--send MESSAGE...` | Send a message to the lead; a stopped run reads it after `--resume` |
-| `--stop` | Stop the run, in Docker only |
+| `--stop` | Stop the run |
 
 ## Environment
 
-Variables that are set already win over `.env`.
+Variables that are set already win over `.env` in the folder, and that wins over `~/.doordie/.env`, where the web client saves its settings.
 
 | Variable | Meaning |
 | --- | --- |
@@ -61,6 +66,7 @@ Variables that are set already win over `.env`.
 | `OPENAI_API_KEY` | Key, may be missing for local servers |
 | `OPENAI_MODEL` | Model for all agents, `openrouter/free` by default; required with another address |
 | `OPENAI_MODEL_MODALITIES_TEXT_IMAGE_AUDIO_VIDEO` | Model for the `view` tool |
+| `DOORDIE_HOME` | Folder for the settings and the list of folders, `~/.doordie` by default |
 | `BROWSER` | Program that opens pages |
 | `NO_COLOR` | Switches colors off |
 

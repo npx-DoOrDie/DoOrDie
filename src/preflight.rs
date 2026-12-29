@@ -31,7 +31,7 @@ fn limits(config: &Config) -> String {
     });
     let set: Vec<_> = set.collect();
     if set.is_empty() {
-        return "none, so this can take long and cost a lot; see --max-cost".into();
+        return "none, see --max-cost".into();
     }
     set.join(", ")
 }
@@ -50,24 +50,22 @@ pub fn rows(
     task: &str,
     contained: bool,
 ) -> Vec<(&'static str, String)> {
-    let default = |used: bool| if used { " (default)" } else { "" };
-    let mut models = format!("{model}{}", default(model == llm::DEFAULT_MODEL));
+    let provider =
+        if llm.base_url == llm::DEFAULT_URL { host(&llm.base_url) } else { &llm.base_url };
+    let key = if llm.key.is_empty() { ", without a key" } else { "" };
+    let mut models = format!("{model} at {provider}{key}");
     for (name, agent) in special(config, model) {
         models += &format!("\n{} for {name}", agent.model);
     }
-    let url = &llm.base_url;
-    let key = if llm.key.is_empty() { "OPENAI_API_KEY is not set" } else { "from OPENAI_API_KEY" };
     let sandbox = if contained {
         "Docker, agents reach only this folder"
     } else {
         "none, agents have all your rights on this computer"
     };
     let mut rows = vec![
-        ("Task", one_line(task, 200)),
+        ("Task", one_line(task, 1000)),
         ("Folder", docker::folder(&config.root)),
-        ("Provider", format!("{url}{}", default(url == llm::DEFAULT_URL))),
         ("Model", models),
-        ("Key", key.to_string()),
         ("Sandbox", sandbox.to_string()),
         ("Limits", limits(config)),
     ];

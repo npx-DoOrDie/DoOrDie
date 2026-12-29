@@ -1,0 +1,13 @@
+{
+  "name": "doordie-desktop",
+  "private": true,
+  "scripts": {
+    "sidecar": "node sidecar.mjs",
+    "build": "tauri build",
+    "dev": "tauri dev",
+    "icons": "tauri icon ../src/web/icon.svg --output icons"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "3.0.0-alpha.7"
+  }
+}

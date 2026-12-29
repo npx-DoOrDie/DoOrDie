@@ -40,11 +40,6 @@ pub fn iso_time(secs: u64) -> String {
     format!("{y}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
 }
 
-pub fn file_time(secs: u64) -> String {
-    let (y, mo, d, h, mi, s) = civil(secs);
-    format!("{y}{mo:02}{d:02}-{h:02}{mi:02}{s:02}")
-}
-
 pub fn base64(data: &[u8]) -> String {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
@@ -257,7 +252,6 @@ mod tests {
     fn formats_time() {
         assert_eq!(iso_time(0), "1970-01-01T00:00:00Z");
         assert_eq!(iso_time(951_782_400), "2000-02-29T00:00:00Z");
-        assert_eq!(file_time(1_798_089_389), "20261224-051629");
     }
 
     #[test]

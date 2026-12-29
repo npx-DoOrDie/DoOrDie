@@ -228,10 +228,13 @@ impl Auth {
 
     fn sign_in(&self, saved: &mut Value, challenge: &str) -> Res<()> {
         static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-        let hint = format!("sign in with: doordie --login {}", self.server);
+        let hint = format!(
+            "the user is asked again when the run is resumed, or signs in with: doordie --login {}",
+            self.server
+        );
         if !ATTENDED.load(Ordering::Relaxed) && !web::watched() {
             lock(&FAILED).insert(self.server.clone());
-            return Err(format!("the server wants a sign-in; {hint}"));
+            return Err(format!("the server wants a sign-in, and nobody is there; {hint}"));
         }
         let _guard = lock(&ONE_AT_A_TIME);
         // Asked once and not answered: the user has left, so do not hold up every agent.
@@ -653,7 +656,7 @@ pub fn parameter(header: &str, name: &str) -> Option<String> {
     None
 }
 
-fn encode(value: &str) -> String {
+pub fn encode(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {

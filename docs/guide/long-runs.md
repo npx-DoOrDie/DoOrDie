@@ -17,7 +17,7 @@ In the last two cases all agents and their background jobs end, and the exit cod
 Without a limit, a run can cost without end. [Set a budget](./tasks#set-a-budget) with `--max-cost`, or with `--max-tokens` if the API does not report costs, and use an API key with a spending limit.
 :::
 
-Options are not stored, so give them again when you resume.
+A run keeps its options. What you give when you resume replaces them, for example a higher `--max-cost`. Only `--no-docker` has to be given again, so that no agent can leave the container by itself.
 
 ## Errors
 
@@ -72,15 +72,29 @@ These work from the same folder, at any time:
 | Stop | `npx doordie --stop` |
 | Go on | `npx doordie -d --resume` |
 
-Each folder has one run at a time. The next start removes the old container with its log and with the programs that agents installed; conversations, notes and your files stay in the folder.
+The next start in a folder removes the containers of runs that have ended, with their logs and with the programs that agents installed; conversations, notes and your files stay in the folder.
 
 If you started the container yourself with `docker run -d`, use `docker logs -f`, `docker stop` and the same command with `--resume`. Do not use `docker start` or `--restart`: they would begin the task again.
+
+## Several runs
+
+Several runs can work at the same time, also in the same folder. Each has a number and a container of its own:
+
+```sh
+npx doordie --runs
+npx doordie --status --id 2
+npx doordie --resume --id 1 Use the staging server instead
+```
+
+Without `--id`, these options take the only run at work, or else the latest. If several are at work, doordie asks you to choose. `--resume` takes the latest that is not at work. In scripts, `-d` prints the number: `id=$(npx doordie -d YOUR TASK)`.
+
+Runs in one folder share its files and agents. If their tasks change the same files, give each a folder of its own.
 
 A computer that sleeps stops the run until it wakes up.
 
 ## Look inside
 
-Every run has a folder in `.agents/runs`:
+Every run has a folder in `.agents/runs`, named after its number:
 
 | File | Content |
 | --- | --- |

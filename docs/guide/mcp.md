@@ -43,7 +43,9 @@ The servers are in `.agents/mcp.json`, which you can also edit yourself:
 
 ## Sign in with the browser
 
-If a server wants a sign-in, do it once before you leave the agents alone:
+A run asks by itself when a server wants a sign-in, even one that the evaluator has just added, so there is nothing to prepare. It shows the link and waits up to five minutes. In the terminal, the request stays at the end and other output waits; press Enter to open the page. In the [browser](./start#in-the-browser), the request is at the top. This works in Docker as well.
+
+If you want to leave at once, sign in before:
 
 ```sh
 npx doordie --login linear
@@ -51,9 +53,7 @@ npx doordie --login linear
 
 The browser opens, you sign in, and the tokens are kept in `.agents/auth`. They renew themselves. `--logout linear` deletes them.
 
-A run also asks by itself when a server wants a sign-in, even one that the evaluator has just added. It waits up to five minutes. In the terminal, the request stays at the end and other output waits; press Enter to open the page. In the [browser](./start#in-the-browser), the request is at the top. This works in Docker as well.
-
-If nobody signs in, the agents go on without the server. The page in the browser then has a button to try again.
+If nobody signs in, the agents go on without the server. The web client then has a button to try again, and a resumed run asks again.
 
 **Over SSH**, open the printed address on your own computer. At the end the browser shows a page that does not load. Copy its address and paste it into the terminal.
 

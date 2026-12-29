@@ -942,7 +942,10 @@ fn run_call(
     };
     match name {
         "shell" => {
-            ui::action(&me.id, &format!("$ {}", text(&args["command"])));
+            // Most models begin with a change to the folder they are in already.
+            let command = text(&args["command"]);
+            let shown = command.strip_prefix(&format!("cd {} && ", app.config.root.display()));
+            ui::action(&me.id, &format!("$ {}", shown.unwrap_or(&command)));
             tools::shell(app, me, args)
         }
         "edit" => {

@@ -28,6 +28,17 @@ mod imp {
     unsafe extern "C" {
         fn signal(signum: i32, handler: usize) -> usize;
         fn kill(pid: i32, signum: i32) -> i32;
+        fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
+    }
+
+    /// Columns of the terminal behind standard error.
+    pub fn columns() -> Option<usize> {
+        const TIOCGWINSZ: std::ffi::c_ulong =
+            if cfg!(target_os = "linux") { 0x5413 } else { 0x4008_7468 };
+        // Rows, columns, and the size in pixels.
+        let mut size = [0u16; 4];
+        let done = unsafe { ioctl(2, TIOCGWINSZ, size.as_mut_ptr()) };
+        (done == 0 && size[1] > 0).then_some(usize::from(size[1]))
     }
 
     extern "C" fn on_signal(signum: i32) {
@@ -47,6 +58,11 @@ mod imp {
         command.process_group(0);
     }
 
+    /// Lets a process live on when this one and its terminal are gone.
+    pub fn detach(command: &mut Command) {
+        new_group(command);
+    }
+
     pub fn kill_group(pid: u32) {
         if let Ok(pid) = i32::try_from(pid) {
             unsafe { kill(-pid, SIGKILL) };
@@ -60,6 +76,9 @@ mod imp {
     use std::os::windows::process::CommandExt;
 
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
+    /// A console that nobody sees. Without any, every program started later would open one.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -67,6 +86,16 @@ mod imp {
             handler: Option<unsafe extern "system" fn(u32) -> i32>,
             add: i32,
         ) -> i32;
+        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+        fn GetConsoleScreenBufferInfo(console: *mut std::ffi::c_void, info: *mut [i16; 11]) -> i32;
+    }
+
+    /// Columns of the terminal behind standard error.
+    pub fn columns() -> Option<usize> {
+        // Size, cursor, attributes, window (left, top, right, bottom), largest window.
+        let mut info = [0i16; 11];
+        let done = unsafe { GetConsoleScreenBufferInfo(GetStdHandle(STD_ERROR_HANDLE), &mut info) };
+        (done != 0).then(|| usize::try_from(info[7] - info[5] + 1).ok()).flatten()
     }
 
     unsafe extern "system" fn on_event(_event: u32) -> i32 {
@@ -82,6 +111,11 @@ mod imp {
         command.creation_flags(CREATE_NEW_PROCESS_GROUP);
     }
 
+    /// Lets a process live on when this one and its terminal are gone.
+    pub fn detach(command: &mut Command) {
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+
     pub fn kill_group(pid: u32) {
         let _ = Command::new("taskkill")
             .args(["/T", "/F", "/PID", &pid.to_string()])
@@ -93,6 +127,12 @@ mod imp {
 }
 
 pub use imp::*;
+
+/// The one name of a folder, however it was reached. It identifies the runs in there.
+pub fn folder(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    // On Windows the result would have a prefix that Docker and many programs do not know.
+    if cfg!(windows) { std::path::absolute(path) } else { path.canonicalize() }
+}
 
 /// Lets only the user read a file or open a folder.
 pub fn make_private(path: &std::path::Path) -> std::io::Result<()> {
@@ -131,7 +171,9 @@ pub fn command(program: &str) -> Command {
     let mut command = Command::new(program);
     // Nobody answers the questions of a program that an agent starts.
     command.stdin(Stdio::null());
-    command.env_remove(crate::docker::ATTENDED).env_remove(crate::docker::WEB);
+    for name in [crate::docker::ATTENDED, crate::docker::WEB, crate::docker::FOLDER] {
+        command.env_remove(name);
+    }
     command
 }
 

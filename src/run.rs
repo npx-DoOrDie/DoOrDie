@@ -2,15 +2,16 @@
 
 use crate::agent::{App, FROM_USER, Handle, Status, list_all};
 use crate::config::{Agent, EVALUATOR};
+use crate::runs::{self, Run};
 use crate::util::{Res, clip, ctx, fill, list, lock, one_line, text};
 use crate::{events, oauth, sys, ui};
 use serde_json::{Value, json};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 pub enum End {
     /// Accepted, or done without evaluation: the report for the user.
@@ -41,19 +42,25 @@ pub fn write_state(run: &Path, state: &Value) {
     }
 }
 
-/// The newest run in the folder.
-pub fn latest(runs: &Path) -> Res<(PathBuf, Value)> {
-    let mut dirs: Vec<_> = std::fs::read_dir(runs)
-        .map_err(|_| "there is no run to resume in this folder")?
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.join("state.json").is_file())
-        .collect();
-    dirs.sort();
-    let run = dirs.pop().ok_or("there is no run to resume in this folder")?;
-    let path = run.join("state.json");
-    let source = std::fs::read_to_string(&path).map_err(ctx(path.display()))?;
-    Ok((run, serde_json::from_str(&source).map_err(ctx(path.display()))?))
+/// Whether the evaluator has closed the run; only new instructions open it again.
+pub fn ended(state: &Value) -> bool {
+    ["done", "rejected"].contains(&&*text(&state["phase"]))
+}
+
+/// What a page shows of a run.
+pub fn shown(state: &Value, live: bool, agents: &[Value], usage: &Value) -> Value {
+    let keys = ["task", "phase", "round", "criteria", "history", "lead_id", "report", "setup"];
+    let run = keys.into_iter().map(|key| (key.to_string(), state[key].clone()));
+    json!({
+        "live": live,
+        "outcome": state["outcome"],
+        "options": state["options"],
+        "run": Value::Object(run.collect()),
+        "agents": agents,
+        "usage": usage,
+        "request": null,
+        "servers": [],
+    })
 }
 
 fn get(app: &App, key: &str) -> String {
@@ -367,8 +374,9 @@ fn recover(app: &App, error: String, failures: u32, evaluate: bool) -> Break {
 }
 
 /// Drives the run from wherever its state says it is.
-pub fn run(app: &Arc<App>, evaluate: bool, resumed: bool) -> Res<End> {
-    let mut pause = if resumed { Break::Resumed } else { Break::None };
+pub fn run(app: &Arc<App>, evaluate: bool) -> Res<End> {
+    // Matters only to a lead that has begun already.
+    let mut pause = Break::Resumed;
     // Since the lead last finished its work: a review in between does not mean that it can.
     let mut failures = 0;
     let first = lock(&app.state)["round"].as_u64().unwrap_or(0);
@@ -425,50 +433,37 @@ pub fn add_wish(app: &App, wish: &str) {
     }
 }
 
-/// Leaves a message for the latest run. It reads it while it works, or when it is resumed.
-pub fn send(runs: &Path, message: &str) -> Res<ExitCode> {
-    leave_message(&latest(runs)?.0, message)?;
-    println!("Sent. The lead reads it at its next step, or after --resume");
-    Ok(ExitCode::SUCCESS)
-}
-
-pub fn leave_message(run: &Path, message: &str) -> Res<()> {
-    let folder = run.join("inbox");
-    std::fs::create_dir_all(&folder).map_err(ctx(folder.display()))?;
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let name = format!("{:020}-{}", since.as_nanos(), std::process::id());
-    // Renamed at the end, so that nobody reads half of it.
-    let fresh = folder.join(format!("{name}.tmp"));
-    std::fs::write(&fresh, message).map_err(ctx(fresh.display()))?;
-    std::fs::rename(&fresh, folder.join(format!("{name}.txt"))).map_err(ctx(fresh.display()))
-}
-
-/// Passes on what `send` has left, as long as the program runs.
+/// Passes on what `Run::send` has left: now, and as long as the program runs.
 pub fn collect_messages(app: &Arc<App>) {
     let app = app.clone();
-    std::thread::spawn(move || {
-        let folder = app.run.join("inbox");
-        while !app.halted() {
-            let files = std::fs::read_dir(&folder).into_iter().flatten().flatten();
-            let mut files: Vec<_> = files.map(|file| file.path()).collect();
-            files.retain(|file| file.extension().is_some_and(|kind| kind == "txt"));
-            files.sort();
-            for file in files {
-                let Ok(message) = std::fs::read_to_string(&file) else { continue };
-                // First gone, then passed on: a file that stays would be read again and again.
-                if std::fs::remove_file(&file).is_ok() && !oauth::offer(&message) {
-                    add_wish(&app, message.trim());
-                    events::record("message", "", json!({"text": message.trim(), "to": ""}));
-                    ui::hint(&format!("Message passed on: {}", one_line(&message, 200)));
-                }
+    let collect = move || {
+        let files = std::fs::read_dir(app.run.join("inbox")).into_iter().flatten().flatten();
+        let mut files: Vec<_> = files.map(|file| file.path()).collect();
+        files.retain(|file| file.extension().is_some_and(|kind| kind == "txt"));
+        files.sort();
+        for file in files {
+            let Ok(message) = std::fs::read_to_string(&file) else { continue };
+            // First gone, then passed on: a file that stays would be read again and again.
+            if std::fs::remove_file(&file).is_ok() && !oauth::offer(&message) {
+                add_wish(&app, message.trim());
+                events::record("message", "", json!({"text": message.trim(), "to": ""}));
+                ui::hint(&format!("Message passed on: {}", one_line(&message, 200)));
             }
-            std::thread::sleep(Duration::from_secs(1));
         }
-    });
+        !app.halted()
+    };
+    // The first time at once: what came before the start belongs to the first step.
+    if collect() {
+        std::thread::spawn(move || {
+            while collect() {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+    }
 }
 
-pub fn print_status(runs: &Path) -> Res<ExitCode> {
-    let (run, state) = latest(runs)?;
+pub fn print_status(run: &Run) -> Res<ExitCode> {
+    let state = run.state()?;
     let usage = &state["usage"];
     let phase = match &*text(&state["phase"]) {
         "intake" => "the evaluator examines the task".to_string(),
@@ -481,6 +476,7 @@ pub fn print_status(runs: &Path) -> Res<ExitCode> {
     let round = state["round"].as_u64().unwrap_or(0) + u64::from(state["phase"] == "work");
     let agents = state["agents"].as_object().into_iter().flatten();
     let agents: Vec<_> = agents.map(|(id, _)| id.as_str()).collect();
+    println!("Run:      {}, {}", run.id, runs::status_name(&run.summary()?));
     println!("Task:     {}", one_line(&text(&state["task"]), 500));
     println!("State:    round {round}, {phase}");
     println!("Done when:\n{}", bullets(&state["criteria"]));
@@ -490,19 +486,19 @@ pub fn print_status(runs: &Path) -> Res<ExitCode> {
     let cost = usage["cost"].as_f64().filter(|cost| *cost > 0.0);
     let cost = cost.map(|cost| format!(", ${cost:.4}")).unwrap_or_default();
     println!("Usage:    {} input and {} output tokens{cost}", count("input"), count("output"));
-    println!("Files:    {}", run.display());
+    println!("Files:    {}", run.dir.display());
     Ok(ExitCode::SUCCESS)
 }
 
 /// A conversation in a form that people can read.
-pub fn print_transcript(runs: &Path, id: &str) -> Res<ExitCode> {
-    let (run, state) = latest(runs)?;
+pub fn print_transcript(run: &Run, id: &str) -> Res<ExitCode> {
+    let state = run.state()?;
     let known = state["agents"].as_object().into_iter().flatten();
     let known: Vec<_> = known.map(|(id, _)| id.as_str()).collect();
     if !known.contains(&id) {
         return Err(format!("there is no agent \"{id}\"; known: {}", known.join(", ")));
     }
-    let path = run.join("agents").join(format!("{id}.jsonl"));
+    let path = run.dir.join("agents").join(format!("{id}.jsonl"));
     let source = std::fs::read_to_string(&path).map_err(ctx(path.display()))?;
     let mut out = String::new();
     for message in source.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {

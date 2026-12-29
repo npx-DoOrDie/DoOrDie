@@ -1,0 +1,29 @@
+[package]
+name = "doordie-desktop"
+version = "0.8.0"
+edition = "2024"
+rust-version = "1.95"
+description = "The web client of doordie as an app that stays in the menu bar"
+license = "MIT"
+repository = "https://github.com/npx-DoOrDie/DoOrDie"
+publish = false
+
+# A package of its own, so that the command line program stays free of all this.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "=3.0.0-alpha.5", features = [] }
+
+[dependencies]
+serde_json = "1"
+tauri = { version = "=3.0.0-alpha.7", features = ["image-png", "tray-icon"] }
+tauri-plugin-opener = "=3.0.0-alpha.3"
+tauri-plugin-single-instance = "=3.0.0-alpha.3"
+tauri-runtime-wry = "=3.0.0-alpha.7"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

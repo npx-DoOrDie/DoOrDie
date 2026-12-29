@@ -1,7 +1,7 @@
 //! Progress on standard error; standard output carries only the result.
 
-use crate::events;
 use crate::util::{clip, lock, one_line};
+use crate::{events, sys};
 use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{IsTerminal, Write};
@@ -15,6 +15,7 @@ const BOLD: &str = "1";
 const GOOD: &str = "32";
 const BAD: &str = "31";
 const CALL: &str = "1;33";
+const LINK: &str = "4;36";
 /// Colors of the agents' names. Red and yellow are left for what needs attention.
 const NAMES: [&str; 6] = ["36", "35", "34", "96", "95", "94"];
 
@@ -34,6 +35,15 @@ pub fn init(verbosity: u8) {
     let wanted = std::io::stderr().is_terminal() || std::env::var_os("DOORDIE_COLOR").is_some();
     let color = wanted && std::env::var_os("NO_COLOR").is_none();
     let _ = COLOR.set(color);
+}
+
+/// Tells the width of the terminal to a run in a container, which has none.
+pub const COLUMNS: &str = "DOORDIE_COLUMNS";
+
+/// Characters that fit into a line.
+pub fn width() -> usize {
+    let given = std::env::var(COLUMNS).ok().and_then(|columns| columns.parse().ok());
+    given.or_else(sys::columns).unwrap_or(160).max(40)
 }
 
 pub fn color() -> bool {
@@ -91,7 +101,9 @@ fn agent(who: &str, style: &str, text: &str) {
 /// Something an agent does.
 pub fn action(who: &str, text: &str) {
     if level() >= 1 {
-        let max = if level() >= 2 { 4000 } else { 160 };
+        // One line for each action, whatever the width of the window.
+        let room = width().saturating_sub(who.chars().count() + 3).max(20);
+        let max = if level() >= 2 { 4000 } else { room };
         agent(who, DIM, &one_line(text, max));
     }
 }
@@ -123,11 +135,17 @@ pub fn status(text: &str) {
     }
 }
 
-/// The address of the page. It is not recorded, because it is the key to the run.
+/// The address of the web client. It is not recorded, because it is the key to all runs.
 pub fn page(url: &str) {
     if level() >= 1 {
-        line(marked(BOLD, "•", &format!("Watch and steer it in the browser: {url}")));
+        line(format!("{} {}", paint(BOLD, "•"), paint(LINK, &plain(url))));
     }
+}
+
+/// How to get back to a run that goes on without the terminal.
+pub fn background(id: u64) {
+    status(&format!("Run {id} goes on in the background"));
+    hint(&format!("See --web, --logs, --status and --stop, with --id {id} if there are several"));
 }
 
 /// Something that went as it should.
@@ -160,12 +178,16 @@ pub fn table(title: &str, rows: &[(&str, String)]) {
     if level() == 0 {
         return;
     }
-    let width = rows.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
-    let mut out = format!("\n  {}\n\n", paint(BOLD, title));
+    let names = rows.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+    let room = width().saturating_sub(names + 5).max(20);
+    let mut out = format!("\n  {}\n", paint(BOLD, title));
     for (name, value) in rows {
-        let below = format!("\n  {:width$}  ", "");
-        let value = plain(value).replace('\n', &below);
-        out += &format!("  {}  {value}\n", paint(DIM, &format!("{name:width$}")));
+        // The web client shows all of a long value.
+        for (number, value) in value.lines().enumerate() {
+            let name = if number == 0 { name } else { "" };
+            let name = paint(DIM, &format!("{name:names$}"));
+            out += &format!("  {name}  {}\n", plain(&one_line(value, room)));
+        }
     }
     line(out);
 }

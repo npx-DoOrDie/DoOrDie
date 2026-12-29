@@ -47,7 +47,7 @@ doordie Write a changelog from the git history and check every link in it
 
 :::
 
-Before anything starts, `doordie` shows the task, folder, provider, model, sandbox and limits, and asks the model for one word. If the key or the model is wrong, it says so and stops.
+Before anything starts, `doordie` shows the task, folder, model, sandbox and limits, and asks the model for one word. If the key or the model is wrong, it says so and stops.
 
 The name is all lowercase. The task needs no quotes, unless it contains characters that your shell interprets, such as `'`, `$`, `&` or `?`.
 
@@ -76,15 +76,21 @@ While you watch, you can also type a line and press Enter. It reaches the lead a
 
 ## In the browser
 
-Press Enter while you watch, or run `npx doordie --web` at any time. The page shows:
+`npx doordie` without a task opens the web client. Type what should get done, choose the folder, the model and a budget, and start. You need the terminal for nothing else: a key can be saved under **Settings**.
 
-- **Activity**: what every agent says and does. Click a command to see all of it with its output. Choose an agent on the left to see only that one.
+On the left are the tasks of all folders in which doordie has worked. Several can work at the same time. An open task shows:
+
+- **Activity**: what every agent says and does. Click a command to see all of it with its output. Choose an agent above to see only that one.
 - **Overview**: the task, when it is done, decisions, settings, MCP servers and the result.
 - **Files**: your agents, skills, `mcp.json` and settings, to edit them.
 
-Write to the lead or to an agent at work, stop one agent or the whole run. When an MCP server wants a sign-in, the button for it is at the top.
+Write to the lead or to an agent at work, stop one agent or the whole run. When an MCP server wants a sign-in, the button for it is at the top. When a run has ended, answer the evaluator or ask for more in the same place, and it goes on.
 
-The page works only on this computer and only with its whole address, which contains a key. `--web` before a task opens it from the start. After a run, it shows what the run has left.
+The web client works only on this computer and only with its whole address, which contains a key. A small server in the background serves it. The server leaves by itself when no run is at work and no page is open.
+
+## As an app
+
+The [desktop app](https://github.com/npx-DoOrDie/DoOrDie/releases/latest) for macOS, Windows and Linux shows the web client in its own window. Closing the window leaves it in the menu bar or in the tray, and tasks go on even if you choose **Quit, tasks go on** there. **Stop all tasks and quit** also stops the runs of all folders with their containers; you can resume them later. The app is not signed yet, so macOS and Windows ask before they open it the first time. It is built on a preview version of Tauri.
 
 ## Stop and go on
 
@@ -95,5 +101,7 @@ npx doordie --stop
 npx doordie --resume
 npx doordie --resume Use the staging server instead
 ```
+
+A run keeps its options, such as the model and the limits; what you give with `--resume` replaces them. With several runs, choose one with [`--id`](./long-runs#several-runs).
 
 This also continues after a crash, after a limit, and after the evaluator has rejected a task as unclear. In that case, add the answer.

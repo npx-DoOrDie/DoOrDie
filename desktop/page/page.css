@@ -1,0 +1,5 @@
+:root { color-scheme: light dark; font: 15px/1.55 system-ui, sans-serif; }
+body { display: grid; place-items: center; min-height: 100vh; margin: 0; background: light-dark(#ffffff, #0c1220); color: light-dark(#1d2433, #eef1f7); }
+main { max-width: 60ch; padding: 24px; }
+h1 { font-size: 20px; }
+p { white-space: pre-line; overflow-wrap: anywhere; }

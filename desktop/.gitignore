@@ -1,0 +1,4 @@
+binaries/
+gen/
+node_modules/
+target/

@@ -11,6 +11,17 @@ The end-to-end tests in `tests/` run the real binary against a scripted API, so 
 
 Every dependency makes the binary larger. Add one only if there is no reasonable way without it.
 
+## Desktop app
+
+`desktop` is a package of its own. It shows the web client that `doordie --serve` offers, with the program from this repository beside it.
+
+```sh
+cd desktop
+npm ci
+npm run sidecar  # after every change of the program
+npm run build    # or: npm run dev
+```
+
 ## Documentation
 
 ```sh
@@ -23,7 +34,7 @@ The animated images come from `docs/animations`. After a change, run `npm run an
 
 ## Release
 
-1. Set the version in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and commit both.
+1. Set the version in `Cargo.toml` and `desktop/Cargo.toml`, run `cargo check` in both folders to update each `Cargo.lock`, and commit all four.
 2. Push the tag `vVERSION`.
 
 The workflow `release.yml` builds all binaries and publishes to crates.io, npm, PyPI, GitHub Packages and GitHub Releases. If one of them fails, use "Re-run failed jobs".

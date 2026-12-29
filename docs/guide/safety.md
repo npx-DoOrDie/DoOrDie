@@ -40,9 +40,9 @@ Then set it in `.agents/doordie.json`:
 { "docker_image": "my-doordie" }
 ```
 
-### The page in the browser
+### The web client
 
-The container serves [its page](./start#in-the-browser) on a port that Docker opens for this computer only. The address contains a random key, so other people on the computer and other web pages can neither read nor steer the run. Agents work inside the same container, so the key is no barrier for them. `"web": false` in `.agents/doordie.json` switches the page off.
+The [web client](./start#in-the-browser) and every run answer only on this computer. Their addresses contain random keys, so other people on the computer and other web pages can neither read nor steer anything. Agents can find the keys of the runs in their folder, but not the key of the web client, which is in `~/.doordie` outside of it. So an agent in a container can't start runs or reach other folders.
 
 ### Good to know
 
