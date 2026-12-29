@@ -40,6 +40,10 @@ Then set it in `.agents/doordie.json`:
 { "docker_image": "my-doordie" }
 ```
 
+### The page in the browser
+
+The container serves [its page](./start#in-the-browser) on a port that Docker opens for this computer only. The address contains a random key, so other people on the computer and other web pages can neither read nor steer the run. Agents work inside the same container, so the key is no barrier for them. `"web": false` in `.agents/doordie.json` switches the page off.
+
 ### Good to know
 
 A model server on your own computer works as well: `localhost` in `OPENAI_BASE_URL` is translated for the container. On Linux the server must listen on more than `127.0.0.1`, and files that agents create belong to root.

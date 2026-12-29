@@ -1,12 +1,14 @@
 //! Runs doordie in a container, so that agents reach one folder and nothing else of the disk.
 
 use crate::config::Config;
+use crate::crypto::random_token;
 use crate::llm::VERSION;
 use crate::util::{Res, ctx, text};
-use crate::{sys, ui};
+use crate::{sys, ui, web};
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, IsTerminal, Write};
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
@@ -16,6 +18,20 @@ const LABEL: &str = "doordie.folder";
 const INSIDE: &str = "DOORDIE_CONTAINER";
 /// Tells the container that someone watches its output and can answer.
 pub const ATTENDED: &str = "DOORDIE_ATTENDED";
+/// Port and token of the page that the container serves. Set by the doordie outside.
+pub const WEB: &str = "DOORDIE_WEB";
+/// The folder as the user knows it; inside it is always the same.
+const FOLDER: &str = "DOORDIE_FOLDER";
+
+/// Whether the doordie outside has started this one, and has checked and shown everything.
+pub fn started_by_us() -> bool {
+    std::env::var_os(FOLDER).is_some()
+}
+
+/// The name of the working folder on the user's computer.
+pub fn folder(root: &Path) -> String {
+    std::env::var(FOLDER).unwrap_or_else(|_| root.display().to_string())
+}
 
 /// Whether this is a container already, ours or another one.
 pub fn inside() -> bool {
@@ -38,10 +54,12 @@ fn output(args: &[&str]) -> Res<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+const NOT_INSTALLED: &str = "Docker is not installed";
+
 /// Why Docker can't be used, if so.
 fn trouble() -> Option<&'static str> {
     if !sys::on_path("docker") {
-        return Some("Docker is not installed");
+        return Some(NOT_INSTALLED);
     }
     let running = output(&["version", "--format", "{{.Server.Version}}"]);
     running.is_err().then_some("Docker is not running")
@@ -103,23 +121,34 @@ pub enum Start {
     Without,
 }
 
+/// Two runs in one folder would get in each other's way.
+pub fn refuse_second(root: &Path) -> Res<()> {
+    match running(root) {
+        None => Ok(()),
+        Some(name) => Err(format!(
+            "a run is at work in this folder already ({name}); see --web, --logs, --send and --stop"
+        )),
+    }
+}
+
 /// Starts the run in a container. `outside` has the variables that do not come from `.env`.
 pub fn start(
     config: &Config,
     outside: &HashSet<String>,
     args: &[String],
     detach: bool,
+    open: bool,
 ) -> Res<Start> {
-    if let Some(trouble) = trouble() {
-        return without(trouble);
+    while let Some(trouble) = trouble() {
+        match without(trouble)? {
+            Choice::Again => {}
+            Choice::Without => return Ok(Start::Without),
+            Choice::Quit => return Ok(Start::Done(ExitCode::from(1))),
+        }
     }
     let root = &config.root;
-    for (name, running) in containers(root) {
-        if running {
-            return Err(format!(
-                "a run is at work in this folder already ({name}); see --logs, --send and --stop"
-            ));
-        }
+    refuse_second(root)?;
+    for (name, _) in containers(root) {
         // Its conversations are in the folder; only the container goes.
         output(&["rm", &name])?;
     }
@@ -131,10 +160,13 @@ pub fn start(
     }
     let image = Some(text(config.get("docker_image"))).filter(|image| !image.is_empty());
     let image = image.unwrap_or_else(|| format!("richage/doordie:{VERSION}"));
+    download(&image)?;
+
     let name = container_name(root);
     let label = format!("{LABEL}={}", root.display());
     let volume = format!("{}:/work", root.display());
     let mut command = docker(&["run", "-d", "--name", &name, "--label", &label, "-v", &volume]);
+    command.args(["-e", &format!("{FOLDER}={}", root.display())]);
     // Only names: the values would be visible in the list of processes.
     for name in config.variables().iter().filter(|name| outside.contains(*name)) {
         command.args(["-e", name]);
@@ -150,53 +182,130 @@ pub fn start(
     if !detach && attended() {
         command.args(["-e", &format!("{ATTENDED}=1")]);
     }
-    // Docker reports a download on standard error; its output is the ID.
-    let started = command.arg(&image).args(args).stdout(Stdio::null()).status();
-    if !started.map_err(ctx("docker"))?.success() {
-        let _ = output(&["rm", &name]);
-        return without("Docker could not start the container");
+    // Published for this computer only. The number is the same on both sides, because it is a
+    // part of the address at which a sign-in ends.
+    let publish = |port: u16| ["-p".to_string(), format!("127.0.0.1:{port}:{port}")];
+    if config.get("web") != false {
+        let port = web::free_port(root)?;
+        command.args(publish(port)).args(["-e", WEB]);
+        command.env(WEB, format!("{port}:{}", random_token()?));
     }
-    ui::status(&format!("Works in Docker and reaches only {}", root.display()));
+    for port in config.callback_ports() {
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            command.args(publish(port));
+        }
+    }
+    let started = command.arg(&image).args(args).output().map_err(ctx("docker"))?;
+    if !started.status.success() {
+        let _ = output(&["rm", &name]);
+        let error = String::from_utf8_lossy(&started.stderr);
+        return Err(format!("Docker could not start the container: {}", error.trim()));
+    }
+    ui::success("Works in Docker, in the background");
+    if open && let Some(page) = page(&name) {
+        web::wait_for(&page);
+        web::open(&page);
+    }
     if detach {
-        ui::status(HINT);
+        show_page(&name);
+        ui::hint(HINT);
         return Ok(Start::Done(ExitCode::SUCCESS));
     }
     follow(root, &name).map(Start::Done)
 }
 
-const HINT: &str = "The run goes on in the background. See --logs, --status, --send and --stop";
+const HINT: &str = "The run goes on in the background. See --web, --logs, --status and --stop";
+
+/// Gets the image unless it is there. Docker's own progress would bury everything else.
+fn download(image: &str) -> Res<()> {
+    if output(&["image", "inspect", "--format", "{{.Id}}", image]).is_ok() {
+        return Ok(());
+    }
+    let step = ui::step(&format!("Downloading {image}; this is needed only once"));
+    let done = output(&["pull", "--quiet", image]);
+    drop(step);
+    done.map_err(|error| format!("the image {image} can't be downloaded: {error}"))?;
+    ui::success(&format!("Downloaded {image}"));
+    Ok(())
+}
+
+/// The address of the page that a container serves.
+pub fn page(name: &str) -> Option<String> {
+    let format = "{{range .Config.Env}}{{println .}}{{end}}";
+    let variables = output(&["inspect", "--format", format, name]).ok()?;
+    let given = variables.lines().find_map(|line| line.strip_prefix(WEB)?.strip_prefix('='))?;
+    let (port, token) = given.split_once(':')?;
+    Some(web::address(port, token))
+}
+
+fn show_page(name: &str) -> Option<String> {
+    let page = page(name)?;
+    ui::page(&page);
+    Some(page)
+}
+
+enum Choice {
+    Again,
+    Without,
+    Quit,
+}
 
 /// Lets the user decide. Nobody is moved out of the container without knowing.
-fn without(trouble: &str) -> Res<Start> {
+fn without(trouble: &str) -> Res<Choice> {
     if !attended() {
         return Err(format!("{trouble}; use --no-docker to run without it"));
     }
-    eprint!(
-        "{trouble}. In Docker, agents reach only this folder. Without it, they work with all your rights.\n\
-         Run without Docker this time? [y/N] "
+    ui::answer(trouble);
+    let missing = trouble == NOT_INSTALLED;
+    let advice = if missing {
+        "Install Docker from https://docs.docker.com/get-docker/, start it and try again"
+    } else {
+        "Start Docker, wait until it is ready and try again"
+    };
+    eprintln!(
+        "\n  Docker keeps the agents in this folder. Without it, they can read, change and delete\n  \
+         everything that you can on this computer.\n\n  \
+         1  {advice}\n  \
+         2  Run without Docker this time\n  \
+         3  Quit\n"
     );
-    let _ = std::io::stderr().flush();
-    let mut answer = String::new();
-    std::io::stdin().read_line(&mut answer).map_err(ctx("standard input"))?;
-    if ["y", "yes"].contains(&&*answer.trim().to_lowercase()) {
-        ui::status("To always run without Docker, set \"docker\": false in .agents/doordie.json");
-        return Ok(Start::Without);
+    loop {
+        eprint!("  Your choice [1]: ");
+        let _ = std::io::stderr().flush();
+        let mut answer = String::new();
+        let read = std::io::stdin().read_line(&mut answer).map_err(ctx("standard input"))?;
+        return Ok(match answer.trim() {
+            _ if read == 0 => Choice::Quit,
+            "" | "1" => Choice::Again,
+            "2" => {
+                ui::hint("To always do this, set \"docker\": false in .agents/doordie.json");
+                Choice::Without
+            }
+            "3" | "q" => Choice::Quit,
+            _ => continue,
+        });
     }
-    ui::status("Nothing was started. Get Docker at https://docs.docker.com/get-docker/");
-    Ok(Start::Done(ExitCode::from(1)))
 }
+
+const TYPE: &str = "Press Enter to open it, or type a message for the lead and press Enter.\n\
+                    Ctrl+C leaves; the run goes on.\n";
 
 /// Shows a container's output until it ends or the user leaves. Typed lines go to the lead.
 fn follow(root: &Path, name: &str) -> Res<ExitCode> {
     let attended = attended();
     let works = running(root).as_deref() == Some(name);
     if attended && works {
-        ui::status("Type a message to the lead, or press Ctrl+C to leave; the run goes on");
+        let page = show_page(name);
+        ui::hint(TYPE);
         let name = name.to_string();
         std::thread::spawn(move || {
             for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-                if !line.trim().is_empty()
-                    && let Err(error) = output(&["exec", &name, "doordie", "--send", "--", &line])
+                if line.trim().is_empty() {
+                    if let Some(page) = &page {
+                        web::open(page);
+                    }
+                } else if let Err(error) =
+                    output(&["exec", &name, "doordie", "--send", "--", &line])
                 {
                     ui::warn(&error);
                 }

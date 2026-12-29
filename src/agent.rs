@@ -5,7 +5,7 @@ use crate::llm::{Failure, Llm, Reply};
 use crate::mcp::{self, Server};
 use crate::tools::{self, Job};
 use crate::util::{Res, clip, ctx, fill, iso_time, lock, now, one_line, text, unbase64};
-use crate::{run, sys, ui};
+use crate::{events, oauth, run, sys, ui};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -325,6 +325,7 @@ impl App {
                     return Ok(reply);
                 }
                 Err(Failure::Retry(error, wait)) => (error, wait),
+                Err(Failure::Offline(error)) => (error, None),
                 Err(other) => return Err(other),
             };
             attempt += 1;
@@ -342,7 +343,7 @@ impl App {
     }
 
     /// Connects to a server, or returns the existing connection.
-    fn server(&self, name: &str, config: &Value) -> Res<Arc<Server>> {
+    pub fn server(&self, name: &str, config: &Value) -> Res<Arc<Server>> {
         let slot = {
             let mut servers = lock(&self.servers);
             let entry = servers.entry(name.to_string());
@@ -393,6 +394,33 @@ impl App {
                 .collect();
             threads.into_iter().filter_map(|t| t.join().ok()).collect()
         })
+    }
+
+    /// The servers used so far: their tools, or why they can't be used.
+    pub fn known_servers(&self) -> Value {
+        let servers = lock(&self.servers).clone();
+        let mut known: Vec<_> = servers.into_iter().collect();
+        known.sort_by(|a, b| a.0.cmp(&b.0));
+        let known = known.into_iter().map(|(name, (_, slot))| match slot.try_lock().as_deref() {
+            Ok(Some((_, Ok(server)))) => {
+                let tools: Vec<_> = server.tools.iter().map(|tool| &tool.name).collect();
+                json!({"name": name, "tools": tools})
+            }
+            Ok(Some((_, Err(error)))) => {
+                json!({"name": name, "error": error, "sign_in": oauth::wanted(&name)})
+            }
+            _ => json!({"name": name, "connecting": true}),
+        });
+        known.collect()
+    }
+
+    /// Asks once more for a sign-in that nobody has completed.
+    pub fn sign_in(&self, name: &str) -> Res<()> {
+        let servers = lock(&self.servers).clone();
+        let (config, slot) = servers.get(name).ok_or(format!("unknown MCP server \"{name}\""))?;
+        oauth::forgive(name);
+        *slot.try_lock().map_err(|_| "this server is connecting already")? = None;
+        self.server(name, config).map(drop)
     }
 
     pub fn shut_down(&self) {
@@ -698,7 +726,9 @@ fn work(app: &Arc<App>, me: &Arc<Handle>) -> Res<String> {
         }
         news.retain(|message| !message.is_empty());
         if !news.is_empty() {
-            session.say(news.join("\n\n"))?;
+            let news = news.join("\n\n");
+            events::record("input", &me.id, json!({"text": news}));
+            session.say(news)?;
         }
 
         let mut body = base.clone();
@@ -816,7 +846,18 @@ fn run_calls(
 ) -> Vec<(Value, Res<String>)> {
     let mut results: Vec<Res<String>> = Vec::new();
     let mut children = Vec::new();
+    let record = |call: &Call, result: &Res<String>| {
+        let (failed, text) = match result {
+            Ok(text) => (false, text),
+            Err(error) => (true, error),
+        };
+        let event = json!({"id": call.id, "failed": failed, "text": text});
+        events::record("result", &me.id, event);
+    };
     for (index, call) in calls.iter().enumerate() {
+        let args = call.args.as_ref().unwrap_or(&Value::Null);
+        let event = json!({"id": call.id, "tool": call.name, "args": args});
+        events::record("call", &me.id, event);
         let defined = tools.defs.iter().any(|def| def["function"]["name"] == call.name);
         let result = match &call.args {
             _ if me.stopping(app) => Err("stopped".into()),
@@ -837,6 +878,9 @@ fn run_calls(
         if let Err(error) = &result {
             ui::detail(&me.id, error);
         }
+        if children.last().is_none_or(|(waiting, _)| *waiting != index) {
+            record(call, &result);
+        }
         results.push(result);
     }
     // All of them have been started, so they run in parallel while we wait.
@@ -848,6 +892,7 @@ fn run_calls(
                 child.id
             ),
         });
+        record(&calls[index], &results[index]);
     }
     calls.iter().map(|call| call.id.clone()).zip(results).collect()
 }
@@ -1143,7 +1188,7 @@ fn summarize(app: &Arc<App>, me: &Handle, messages: &[Value], base: &Value) -> R
                 error = "the model returned an empty summary".into();
             }
             Err(Failure::TooLong(text)) => error = text,
-            Err(Failure::Fatal(text)) if !me.stopping(app) => return Ok(Err(text)),
+            Err(Failure::Refused(_, text)) if !me.stopping(app) => return Ok(Err(text)),
             Err(failure) => return Err(failure.to_string()),
         }
     }

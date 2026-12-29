@@ -371,6 +371,17 @@ impl Config {
         file.get_mut(key)?.as_object_mut()
     }
 
+    /// The ports at which registered apps expect the browser to come back from a sign-in.
+    pub fn callback_ports(&self) -> Vec<u16> {
+        let mut file = self.mcp_file().ok().flatten().unwrap_or_default();
+        let servers = Self::mcp_servers(&mut file).into_iter().flat_map(|all| all.values());
+        let port = |server: &Value| server["oauth"]["callbackPort"].as_u64()?.try_into().ok();
+        let mut ports: Vec<u16> = servers.filter_map(port).collect();
+        ports.sort_unstable();
+        ports.dedup();
+        ports
+    }
+
     /// The servers of `mcp.json` with their configuration, or why they can't be used.
     pub fn mcp(&self) -> Res<Vec<(String, Res<Value>)>> {
         let Some(mut file) = self.mcp_file()? else {

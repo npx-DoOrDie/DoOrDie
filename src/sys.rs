@@ -9,6 +9,11 @@ pub fn interrupted() -> bool {
     INTERRUPTED.load(Ordering::Relaxed)
 }
 
+/// Ends the run as Ctrl+C does.
+pub fn interrupt() {
+    INTERRUPTED.store(true, Ordering::Relaxed);
+}
+
 #[cfg(unix)]
 mod imp {
     use super::*;
@@ -125,6 +130,31 @@ pub fn command(program: &str) -> Command {
     #[cfg(not(windows))]
     let mut command = Command::new(program);
     // Nobody answers the questions of a program that an agent starts.
-    command.stdin(Stdio::null()).env_remove(crate::docker::ATTENDED);
+    command.stdin(Stdio::null());
+    command.env_remove(crate::docker::ATTENDED).env_remove(crate::docker::WEB);
     command
+}
+
+/// Opens a page with `$BROWSER` or the system's default.
+pub fn open_browser(url: &str) {
+    // The address may come from a container or a server, and other schemes start programs.
+    if !["http://", "https://"].iter().any(|scheme| url.starts_with(scheme)) {
+        return;
+    }
+    let custom = std::env::var("BROWSER").unwrap_or_default();
+    let (program, args): (&str, &[&str]) = if !custom.is_empty() {
+        (&custom, &[])
+    } else if cfg!(windows) {
+        // Not `cmd /c start`, which would interpret the `&` in the address.
+        ("rundll32", &["url.dll,FileProtocolHandler"])
+    } else if cfg!(target_vendor = "apple") {
+        ("open", &[])
+    } else {
+        ("xdg-open", &[])
+    };
+    let mut command = command(program);
+    command.args(args).arg(url).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Ok(mut child) = command.spawn() {
+        std::thread::spawn(move || child.wait());
+    }
 }

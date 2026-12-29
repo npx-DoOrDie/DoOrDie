@@ -95,6 +95,12 @@ fn serve(mut stream: TcpStream, script: &Script, requests: &Mutex<Vec<Value>>) {
             let error =
                 json!({"error": "insufficient_scope", "error_description": "Token lacks a scope"});
             (403, error)
+        } else if body["messages"][0]["content"].as_str().unwrap().contains("connection test") {
+            match token.as_str() {
+                "bad" => (401, json!({"error": {"message": "No such key"}})),
+                "busy" => (429, json!({"error": {"message": "Too many requests"}})),
+                _ => say("OK"),
+            }
         } else {
             requests.lock().unwrap().push(body.clone());
             let system = body["messages"][0]["content"].as_str().unwrap();
@@ -594,6 +600,7 @@ fn works_in_docker_unless_told_otherwise() {
     assert!(start.contains(":/work ") && start.contains("-e OPENAI_API_KEY "), "{start}");
     assert!(start.contains("-e MCP_URL ") && !start.contains("FROM_FILE"), "{start}");
     assert!(start.contains("OPENAI_BASE_URL=http://host.docker.internal:"), "{start}");
+    assert!(start.contains("-p 127.0.0.1:") && start.contains("-e DOORDIE_WEB "), "{start}");
     let image = format!("richage/doordie:{}", env!("CARGO_PKG_VERSION"));
     let end = format!("{image} --agent alpha --max-cost 2 -- Do -- it");
     assert!(start.ends_with(&end), "{start}");
@@ -616,6 +623,108 @@ fn works_in_docker_unless_told_otherwise() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("--no-docker"));
     world.write(".agents/doordie.json", r#"{"docker": false}"#);
     check(&run(&["--agent", "alpha", "--no-eval", "Work"]), 0, "end\n");
+}
+
+#[test]
+fn checks_the_provider_before_anything_starts() {
+    let world = World::new("check", vec![("alpha", vec![say("end")])]);
+    world.write(".agents/agents/alpha.md", "You are alpha.");
+    let run = |key: &str, url: &str| {
+        let mut command = world.command("--agent alpha --no-eval Work");
+        let output = command.env("OPENAI_API_KEY", key).env("OPENAI_BASE_URL", url).output();
+        let output = output.unwrap();
+        (output.status.code(), String::from_utf8_lossy(&output.stderr).to_string())
+    };
+    let url = format!("{}/v1", world.url);
+    let (code, errors) = run("bad", &url);
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("No such key") && errors.contains("OPENAI_API_KEY"), "{errors}");
+    assert!(errors.contains(&url) && errors.contains("Model"), "{errors}");
+    let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let (code, errors) = run("k", &format!("http://{nobody}/v1"));
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("can't be reached"), "{errors}");
+    assert!(!world.dir.join(".agents/runs").exists());
+    // A provider that is only busy does not keep a long run from starting.
+    let (code, errors) = run("busy", &url);
+    assert_eq!(code, Some(0), "{errors}");
+    assert!(errors.contains("Too many requests"), "{errors}");
+}
+
+/// Sends a request to the page of a run, and returns the status and the body.
+fn page(port: &str, token: &str, request: &str, body: &str) -> (String, String) {
+    let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+    write!(
+        stream,
+        "{request} HTTP/1.1\r\nHost: localhost:{port}\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    (head.split(' ').nth(1).unwrap().to_string(), body.to_string())
+}
+
+#[test]
+fn a_run_can_be_steered_in_the_browser() {
+    let world = World::new(
+        "page",
+        vec![("alpha", vec![call(&[("agent_wait", json!({"seconds": 60}))]), say("end")])],
+    );
+    world.write(".agents/agents/alpha.md", "You are alpha.");
+    let mut child = world.command("--agent alpha --no-eval Work").spawn().unwrap();
+    let mut errors = BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    while !line.contains("http://localhost:") {
+        line.clear();
+        assert!(errors.read_line(&mut line).unwrap() > 0, "no page");
+    }
+    let (port, token) = line.trim().split_once("localhost:").unwrap().1.split_once("/#").unwrap();
+    let get = |path: &str| page(port, token, &format!("GET {path}"), "");
+    let post =
+        |path: &str, body: Value| page(port, token, &format!("POST {path}"), &body.to_string());
+
+    assert_eq!(page(port, "", "GET /", "").0, "200");
+    assert_eq!(page(port, "wrong", "GET /api/state", "").0, "401");
+    let mut other = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+    write!(other, "GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    other.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+
+    while !get("/api/events").1.contains("agent_wait") {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let state: Value = serde_json::from_str(&get("/api/state").1).unwrap();
+    assert_eq!((&state["live"], &state["run"]["task"]), (&json!(true), &json!("Work")));
+    assert_eq!(state["agents"][0]["status"], "working");
+
+    // Only the user's own files can be changed, and only to something usable.
+    let file = |name: &str, text: &str| post("/api/file", json!({"name": name, "text": text})).0;
+    assert_eq!(file("agents/alpha.md", "You are alpha, again."), "200");
+    assert_eq!(file("doordie.json", "{"), "400");
+    assert_eq!(file("../.env", "A=1"), "400");
+    assert_eq!(file("agents/../../x.md", "A"), "400");
+    assert!(get("/api/file?name=agents%2Falpha.md").1.contains("again"));
+    #[cfg(unix)]
+    {
+        world.write("outside.md", "secret");
+        let link = world.dir.join(".agents/agents/link.md");
+        std::os::unix::fs::symlink(world.dir.join("outside.md"), &link).unwrap();
+        assert_eq!(get("/api/file?name=agents/link.md").0, "400");
+        std::fs::remove_file(link).unwrap();
+    }
+
+    assert_eq!(post("/api/stop_agent", json!({"id": "alpha-1"})).0, "400", "the lead goes on");
+    assert_eq!(post("/api/message", json!({"to": "alpha-1", "text": "Use blue"})).0, "200");
+    // The run waits for an open page to hear about its end.
+    while !get("/api/state").1.contains("\"kind\":\"done\"") {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(get("/api/events").1.contains("Done."));
+    check(&child.wait_with_output().unwrap(), 0, "end\n");
+    assert_eq!(world.asked("Message from the user: Use blue"), 1);
 }
 
 #[test]

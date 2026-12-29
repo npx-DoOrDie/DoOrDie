@@ -6,6 +6,7 @@
   "disable": [],
   "docker": true,
   "docker_image": "",
+  "web": true,
   "limits": {
     "rounds": 0,
     "steps": 300,

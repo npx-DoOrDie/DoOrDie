@@ -3,7 +3,7 @@
 use crate::agent::{App, FROM_USER, Handle, Status, list_all};
 use crate::config::{Agent, EVALUATOR};
 use crate::util::{Res, clip, ctx, fill, list, lock, one_line, text};
-use crate::{oauth, sys, ui};
+use crate::{events, oauth, sys, ui};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -199,7 +199,7 @@ fn intake(app: &Arc<App>) -> Res<Option<End>> {
     }
     let criteria = &decision["criteria"];
     let criteria = if criteria.is_array() { criteria.clone() } else { json!([criteria]) };
-    ui::status(&format!("Accepted. It is done when:\n{}", bullets(&criteria)));
+    ui::success(&format!("The task is clear. It is done when:\n{}", bullets(&criteria)));
     set(app, json!({"criteria": criteria}));
     assign(app, &decision);
     Ok(None)
@@ -295,7 +295,12 @@ fn review(app: &Arc<App>) -> Res<Option<End>> {
     );
     let decision = evaluate(app, message)?;
     let (kind, message) = (text(&decision["decision"]), text(&decision["message"]));
-    ui::status(&format!("Round {round}: {kind}. {message}"));
+    let verdict = format!("Round {round}: {kind}. {message}");
+    if kind == "accept" {
+        ui::success(&verdict)
+    } else {
+        ui::status(&verdict)
+    }
     if let Some(history) = lock(&app.state)["history"].as_array_mut() {
         let lead = text(&state["lead"]);
         history.push(format!("Round {round}, lead {lead}: {kind}. {message}").into());
@@ -422,16 +427,20 @@ pub fn add_wish(app: &App, wish: &str) {
 
 /// Leaves a message for the latest run. It reads it while it works, or when it is resumed.
 pub fn send(runs: &Path, message: &str) -> Res<ExitCode> {
-    let folder = latest(runs)?.0.join("inbox");
+    leave_message(&latest(runs)?.0, message)?;
+    println!("Sent. The lead reads it at its next step, or after --resume");
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn leave_message(run: &Path, message: &str) -> Res<()> {
+    let folder = run.join("inbox");
     std::fs::create_dir_all(&folder).map_err(ctx(folder.display()))?;
     let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let name = format!("{:020}-{}", since.as_nanos(), std::process::id());
     // Renamed at the end, so that nobody reads half of it.
     let fresh = folder.join(format!("{name}.tmp"));
     std::fs::write(&fresh, message).map_err(ctx(fresh.display()))?;
-    std::fs::rename(&fresh, folder.join(format!("{name}.txt"))).map_err(ctx(fresh.display()))?;
-    println!("Sent. The lead reads it at its next step, or after --resume");
-    Ok(ExitCode::SUCCESS)
+    std::fs::rename(&fresh, folder.join(format!("{name}.txt"))).map_err(ctx(fresh.display()))
 }
 
 /// Passes on what `send` has left, as long as the program runs.
@@ -449,7 +458,8 @@ pub fn collect_messages(app: &Arc<App>) {
                 // First gone, then passed on: a file that stays would be read again and again.
                 if std::fs::remove_file(&file).is_ok() && !oauth::offer(&message) {
                     add_wish(&app, message.trim());
-                    ui::status(&format!("Message passed on: {}", one_line(&message, 200)));
+                    events::record("message", "", json!({"text": message.trim(), "to": ""}));
+                    ui::hint(&format!("Message passed on: {}", one_line(&message, 200)));
                 }
             }
             std::thread::sleep(Duration::from_secs(1));

@@ -11,12 +11,12 @@
   <img src="https://npx-doordie.github.io/DoOrDie/story-light.svg" width="880" alt="Simulated run: six rounds and three teams of agents until the wallet holds 20 USDC">
 </picture></a></p>
 
-Put your model into the environment or a `.env` file. Any OpenAI-compatible API works.
+Put a key from [OpenRouter](https://openrouter.ai/keys) into the environment or a `.env` file. It starts with free models. Any other OpenAI-compatible API works too.
 
 ```sh
-OPENAI_BASE_URL=https://openrouter.ai/api/v1
 OPENAI_API_KEY=...
-OPENAI_MODEL=...
+OPENAI_BASE_URL=https://openrouter.ai/api/v1  # the default
+OPENAI_MODEL=openrouter/free                  # the default
 ```
 
 Then run it in the folder where the agents should work. The task needs no quotes.
@@ -27,7 +27,9 @@ npx doordie YOUR TASK    # or: uvx doordie YOUR TASK
 
 The task can also be a text on the web: `npx doordie example.com/prompt`.
 
-It works in Docker, where agents reach only this folder. You can close the terminal, the run goes on.
+It first shows its settings and checks that the model answers. Then it works in Docker, where agents reach only this folder. You can close the terminal, the run goes on.
+
+Press Enter to open the run in your browser. There you see every command and its output, write to the agents, edit their files and sign in to MCP servers.
 
 <p align="center"><a href="https://npx-doordie.github.io/DoOrDie/guide/safety"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://npx-doordie.github.io/DoOrDie/sandbox-dark.svg">
@@ -36,7 +38,8 @@ It works in Docker, where agents reach only this folder. You can close the termi
 
 | To | Run |
 | --- | --- |
-| Watch the agents | `npx doordie --logs` |
+| Watch and steer in the browser | `npx doordie --web` |
+| Watch in the terminal | `npx doordie --logs` |
 | See progress and usage | `npx doordie --status` |
 | Tell the lead something | `npx doordie --send MESSAGE` |
 | Add an [MCP server](https://npx-doordie.github.io/DoOrDie/guide/mcp) | `npx doordie mcp add NAME --url example.com/mcp` |

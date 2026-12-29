@@ -3,13 +3,11 @@
 
 use crate::crypto::{base64url, random_token, sha256};
 use crate::util::{Res, base64, ctx, list, lock, now, one_line, text};
-use crate::{sys, ui};
+use crate::{docker, sys, ui, web};
 use serde_json::{Value, json};
-use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::collections::{BTreeSet, HashSet};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -23,8 +21,10 @@ const MARGIN: u64 = 60;
 
 /// Whether someone is there to sign in.
 static ATTENDED: AtomicBool = AtomicBool::new(false);
-/// The sign-in that waits for an address pasted into the terminal.
-static PASTE: Mutex<Option<Sender<String>>> = Mutex::new(None);
+/// The sign-in that waits for its answer: its state, and where the answer goes.
+static PENDING: Mutex<Option<(String, Sender<String>)>> = Mutex::new(None);
+/// Servers whose sign-in was not completed.
+static FAILED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 pub fn set_attended(attended: bool) {
     ATTENDED.store(attended, Ordering::Relaxed);
@@ -34,10 +34,40 @@ pub fn set_attended(attended: bool) {
 pub fn offer(line: &str) -> bool {
     let answer = line.contains("state=") && (line.contains("code=") || line.contains("error="));
     let query = line.trim().split_once('?').map(|(_, query)| query.to_string());
-    match (&*lock(&PASTE), query) {
-        (Some(waiting), Some(query)) if answer => waiting.send(query).is_ok(),
+    match (&*lock(&PENDING), query) {
+        (Some((state, waiting)), Some(query)) if answer => {
+            if value_of(&query, "state").as_ref() != Some(state) {
+                ui::answer("That address belongs to another sign-in");
+                return true;
+            }
+            waiting.send(query).is_ok()
+        }
         _ => false,
     }
+}
+
+/// Takes the answer that the browser brings, and returns what to show there.
+pub fn callback(query: &str) -> Option<&'static str> {
+    let pending = lock(&PENDING);
+    let (state, waiting) = pending.as_ref()?;
+    if value_of(query, "state").as_ref() != Some(state) || waiting.send(query.into()).is_err() {
+        return None;
+    }
+    Some(if value_of(query, "code").is_some() {
+        "doordie has your answer. You can close this page."
+    } else {
+        "The sign-in was refused. You can close this page."
+    })
+}
+
+/// Whether a server can't be used because nobody has signed in.
+pub fn wanted(server: &str) -> bool {
+    lock(&FAILED).contains(server)
+}
+
+/// Lets a server ask again.
+pub fn forgive(server: &str) {
+    lock(&FAILED).remove(server);
 }
 
 /// Where a server's credentials are kept.
@@ -197,20 +227,20 @@ impl Auth {
     }
 
     fn sign_in(&self, saved: &mut Value, challenge: &str) -> Res<()> {
-        static FAILED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
         static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
         let hint = format!("sign in with: doordie --login {}", self.server);
-        if !ATTENDED.load(Ordering::Relaxed) {
+        if !ATTENDED.load(Ordering::Relaxed) && !web::watched() {
+            lock(&FAILED).insert(self.server.clone());
             return Err(format!("the server wants a sign-in; {hint}"));
         }
         let _guard = lock(&ONE_AT_A_TIME);
         // Asked once and not answered: the user has left, so do not hold up every agent.
-        if lock(&FAILED).as_ref().is_some_and(|failed| failed.contains(&self.server)) {
+        if wanted(&self.server) {
             return Err(format!("the sign-in was not completed; {hint}"));
         }
         let result = self.authorize(saved, challenge);
         if result.is_err() {
-            lock(&FAILED).get_or_insert_default().insert(self.server.clone());
+            lock(&FAILED).insert(self.server.clone());
         }
         result
     }
@@ -237,7 +267,11 @@ impl Auth {
         let configured = text(&self.config["clientId"]);
         let fixed_port = self.config["callbackPort"].as_u64();
         let old_port = old["port"].as_u64().filter(|_| configured.is_empty());
-        let (listeners, port, reused) = listen(fixed_port, old_port)?;
+        // The page of the run has a port that the browser reaches, even if this is a container.
+        let (listeners, port, reused) = match web::port().filter(|_| fixed_port.is_none()) {
+            Some(port) => (Vec::new(), port, old_port == Some(u64::from(port))),
+            None => listen(fixed_port, old_port)?,
+        };
         let redirect = format!("http://localhost:{port}/callback");
         let client = if !configured.is_empty() {
             let secret = text(&self.config["clientSecret"]);
@@ -272,14 +306,24 @@ impl Auth {
         let page = format!("{authorize}{separator}{}", form(&query));
         // Before the address is shown, so that no answer comes too early.
         let (sender, receiver) = channel();
-        *lock(&PASTE) = Some(sender.clone());
-        ui::warn(&format!(
-            "{} wants you to sign in at {}. If no browser opens, open this address:\n{page}\nIf the browser ends on a page that does not load, paste the address of that page here.",
-            self.server,
-            split_url(&authorize).0
-        ));
-        open_browser(&page);
-        let answer = wait_for_answer(listeners, &state, (sender, receiver))?;
+        *lock(&PENDING) = Some((state, sender));
+        let title = format!("{} needs you to sign in at {}", self.server, split_url(&authorize).0);
+        let opened = if docker::inside() {
+            "Press Enter to open this page in your browser."
+        } else {
+            sys::open_browser(&page);
+            "This page opens in your browser by itself. If not, press Enter."
+        };
+        let minutes = PATIENCE.as_secs() / 60;
+        let help = format!(
+            "{opened} The run waits {minutes} minutes for you.\n\
+             If the browser ends on a page that does not load, paste the address of that page here."
+        );
+        let asking = ui::ask(&title, &page, &help);
+        let answer = wait_for_answer(&listeners, &receiver);
+        *lock(&PENDING) = None;
+        drop(asking);
+        let answer = answer?;
 
         // RFC 9207: an answer from another server must not even have its error shown.
         let iss = value_of(&answer, "iss");
@@ -320,7 +364,7 @@ impl Auth {
             "scope": scope,
         });
         self.accept(saved, &reply)?;
-        ui::warn(&format!("Signed in to {}", self.server));
+        ui::success(&format!("Signed in to {}", self.server));
         Ok(())
     }
 
@@ -501,8 +545,10 @@ fn secret_method(metadata: &Value, secret: &str) -> String {
 fn listen(fixed: Option<u64>, old: Option<u64>) -> Res<(Vec<TcpListener>, u16, bool)> {
     let bind = |port: u64| {
         let port = u16::try_from(port).map_err(|_| "callbackPort is not a port".to_string())?;
-        let first = TcpListener::bind(("127.0.0.1", port))
-            .map_err(ctx(format!("port {port} for the sign-in")))?;
+        // Docker passes published ports on to the outer address of the container.
+        let host = if docker::inside() { "0.0.0.0" } else { "127.0.0.1" };
+        let first =
+            TcpListener::bind((host, port)).map_err(ctx(format!("port {port} for the sign-in")))?;
         let port = first.local_addr().map_err(ctx("callback port"))?.port();
         let mut listeners = vec![first];
         // Browsers may resolve localhost to either address.
@@ -522,82 +568,24 @@ fn listen(fixed: Option<u64>, old: Option<u64>) -> Res<(Vec<TcpListener>, u16, b
 }
 
 /// Waits until the browser comes back or the user pastes the address.
-fn wait_for_answer(
-    listeners: Vec<TcpListener>,
-    state: &str,
-    (sender, receiver): (Sender<String>, Receiver<String>),
-) -> Res<String> {
+fn wait_for_answer(listeners: &[TcpListener], receiver: &Receiver<String>) -> Res<String> {
     let until = Instant::now() + PATIENCE;
     let answer = loop {
-        for listener in &listeners {
+        for listener in listeners {
             while let Ok((stream, _)) = listener.accept() {
-                let (sender, state) = (sender.clone(), state.to_string());
-                std::thread::spawn(move || answer_browser(stream, &state, &sender));
+                std::thread::spawn(move || web::serve_callback(stream));
             }
         }
         match receiver.recv_timeout(Duration::from_millis(50)) {
-            Ok(query) if value_of(&query, "state").as_deref() == Some(state) => break Ok(query),
-            Ok(_) => ui::warn("That address belongs to another sign-in"),
+            Ok(query) => break Ok(query),
             Err(_) if sys::interrupted() => break Err("interrupted".into()),
             Err(_) if Instant::now() >= until => break Err("nobody signed in".into()),
             Err(_) => {}
         }
     };
-    *lock(&PASTE) = None;
     // Lets the browser get its page before the process may end.
     std::thread::sleep(Duration::from_millis(100));
     answer
-}
-
-fn answer_browser(mut stream: TcpStream, state: &str, sender: &Sender<String>) {
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let mut head = BufReader::new((&stream).take(32 << 10));
-    let (mut first, mut line) = (String::new(), String::new());
-    let _ = head.read_line(&mut first);
-    // Everything is read, or closing the connection could discard our answer.
-    while matches!(head.read_line(&mut line), Ok(n) if n > 0) && !line.trim().is_empty() {
-        line.clear();
-    }
-    let target = first.strip_prefix("GET ").and_then(|rest| rest.split(' ').next());
-    let query = target.and_then(|target| target.strip_prefix("/callback?"));
-    let query = query.filter(|query| value_of(query, "state").as_deref() == Some(state));
-    let (status, text) = match query {
-        None => ("404 Not Found", "Nothing here."),
-        Some(query) if value_of(query, "code").is_some() => {
-            ("200 OK", "doordie has your answer. You can close this page.")
-        }
-        Some(_) => ("200 OK", "The sign-in was refused. You can close this page."),
-    };
-    let _ = write!(
-        stream,
-        "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{text}",
-        text.len()
-    );
-    let _ = stream.flush();
-    if let Some(query) = query {
-        let _ = sender.send(query.to_string());
-    }
-}
-
-/// Opens the page with `$BROWSER` or the system's default.
-fn open_browser(url: &str) {
-    let custom = std::env::var("BROWSER").unwrap_or_default();
-    let (program, args): (&str, &[&str]) = if !custom.is_empty() {
-        (&custom, &[])
-    } else if cfg!(windows) {
-        // Not `cmd /c start`, which would interpret the `&` in the address.
-        ("rundll32", &["url.dll,FileProtocolHandler"])
-    } else if cfg!(target_vendor = "apple") {
-        ("open", &[])
-    } else {
-        ("xdg-open", &[])
-    };
-    let mut command = sys::command(program);
-    command.args(args).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    if let Ok(mut child) = command.spawn() {
-        std::thread::spawn(move || child.wait());
-    }
 }
 
 /// Encrypted, or on this computer.
@@ -698,7 +686,7 @@ fn form(values: &[(&str, &str)]) -> String {
     pairs.collect::<Vec<_>>().join("&")
 }
 
-fn value_of(query: &str, name: &str) -> Option<String> {
+pub fn value_of(query: &str, name: &str) -> Option<String> {
     let query = query.split('#').next().unwrap_or("");
     let mut pairs = query.split('&').filter_map(|pair| pair.split_once('='));
     pairs.find(|(key, _)| *key == name).map(|(_, value)| decode(value))

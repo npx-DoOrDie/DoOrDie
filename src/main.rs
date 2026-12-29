@@ -4,16 +4,19 @@ mod agent;
 mod config;
 mod crypto;
 mod docker;
+mod events;
 mod link;
 mod llm;
 mod mcp;
 mod oauth;
+mod preflight;
 mod run;
 mod servers;
 mod sys;
 mod tools;
 mod ui;
 mod util;
+mod web;
 
 use agent::{App, Handle, Toolset};
 use config::{Config, EVALUATOR};
@@ -66,6 +69,8 @@ Options:
   -C, --dir DIR          Work in this folder
 
 The run in this folder:
+      --web              Open it in the browser: see everything, write to agents,
+                         sign in, stop. Before a task: open it from the start
       --logs             Show what the agents do; Ctrl+C leaves it running
       --status           Show progress, criteria, agents and usage
       --transcript ID    Show the whole conversation of an agent
@@ -84,9 +89,12 @@ Setup:
   -V, --version
 
 Environment, also read from .env:
-  OPENAI_BASE_URL  OPENAI_API_KEY  OPENAI_MODEL
+  OPENAI_API_KEY         Key of the provider
+  OPENAI_BASE_URL        https://openrouter.ai/api/v1 by default
+  OPENAI_MODEL           openrouter/free by default
 
 While you watch, type a line and press Enter to send a message to the lead agent.
+Enter alone opens the browser.
 Documentation: https://npx-doordie.github.io/DoOrDie/
 Exit codes: 0 accepted, 1 error, 2 usage, 3 rejected, 4 unfinished (use --resume).
 ";
@@ -102,6 +110,7 @@ struct Options {
     no_docker: bool,
     logs: bool,
     status: bool,
+    web: bool,
     transcript: Option<String>,
     send: bool,
     stop: bool,
@@ -157,6 +166,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Res<Options> {
             "--no-docker" => options.no_docker = true,
             "--logs" => options.logs = true,
             "--status" => options.status = true,
+            "--web" => options.web = true,
             "--transcript" => options.transcript = Some(value()?),
             "--send" => options.send = true,
             "--stop" => options.stop = true,
@@ -244,21 +254,44 @@ fn make_run_dir(runs: &Path) -> Res<PathBuf> {
     unreachable!()
 }
 
+fn base_url() -> String {
+    let url = std::env::var("OPENAI_BASE_URL").unwrap_or_default();
+    let url = url.trim().trim_end_matches('/');
+    if url.is_empty() { llm::DEFAULT_URL.into() } else { url.into() }
+}
+
+fn api(config: &Config) -> Llm {
+    Llm {
+        http: llm::http(),
+        base_url: base_url(),
+        key: std::env::var("OPENAI_API_KEY").unwrap_or_default().trim().to_string(),
+        timeout: Duration::from_secs(config.limit("request_seconds").max(1)),
+    }
+}
+
 fn model_name(options: &Options, config: &Config) -> Res<String> {
     let set = options.model.clone().unwrap_or_default();
     let env = std::env::var("OPENAI_MODEL").unwrap_or_default();
     let model = [set, text(config.get("model")), env].into_iter().find(|model| !model.is_empty());
-    let missing = "no model: set OPENAI_MODEL in the environment or in .env, or use --model";
-    model.ok_or(missing.into())
+    // The default belongs to the default provider; another one would not know it.
+    let default = || (base_url() == llm::DEFAULT_URL).then(|| llm::DEFAULT_MODEL.to_string());
+    model.or_else(default).ok_or_else(|| {
+        let set = "set OPENAI_MODEL in the environment or in .env, or use --model";
+        format!("no model for {}: {set}", base_url())
+    })
 }
 
 fn build(options: &Options, config: Config, run: PathBuf, state: Value) -> Res<Arc<App>> {
-    let env = |name: &str| std::env::var(name).unwrap_or_default();
-    let model = model_name(options, &config)?;
-    let base_url = Some(env("OPENAI_BASE_URL")).filter(|url| !url.is_empty());
+    let model = match model_name(options, &config) {
+        // Looking at a run asks no model; a run that starts has been checked before.
+        Err(_) if options.web => String::new(),
+        other => other?,
+    };
     let evaluator = config.agent(EVALUATOR);
     let evaluator = match evaluator {
-        Err(_) if options.no_eval || options.show.is_some() => config::Agent::default(),
+        Err(_) if options.no_eval || options.show.is_some() || options.web => {
+            config::Agent::default()
+        }
         other => other?,
     };
     let agents = state["agents"].as_object().into_iter().flatten().map(|(id, info)| {
@@ -267,12 +300,7 @@ fn build(options: &Options, config: Config, run: PathBuf, state: Value) -> Res<A
         (id.clone(), Handle::new(id, &text(&info["agent"]), parent, depth))
     });
     Ok(Arc::new(App {
-        llm: Llm {
-            http: llm::http(),
-            base_url: base_url.unwrap_or("https://api.openai.com/v1".into()),
-            key: env("OPENAI_API_KEY"),
-            timeout: Duration::from_secs(config.limit("request_seconds").max(1)),
-        },
+        llm: api(&config),
         model,
         evaluator,
         agents: Mutex::new(agents.collect()),
@@ -423,10 +451,10 @@ fn edit_servers(config: &Config, edit: servers::Edit) -> Res<()> {
     if !added {
         return logout(config, &name).map(drop);
     }
-    ui::status("Test it with: doordie --list");
+    ui::hint("Test it with: doordie --list");
     let plain = config.get("docker") != false && text(config.get("docker_image")).is_empty();
     if plain && !program.is_empty() {
-        ui::status(&format!(
+        ui::hint(&format!(
             "Runs work in Docker, and the standard image is nearly empty. If it lacks {program}, \
              see https://npx-doordie.github.io/DoOrDie/guide/safety#programs-for-mcp-servers"
         ));
@@ -441,7 +469,7 @@ fn follow_link(config: &Config, task: &mut String) -> Res<()> {
     };
     *task = match link::read(&llm::http(), &url)? {
         Some(text) => {
-            ui::status(&format!("The task is the text at {url}"));
+            ui::success(&format!("Read the task from {url}"));
             text
         }
         None => {
@@ -453,19 +481,78 @@ fn follow_link(config: &Config, task: &mut String) -> Res<()> {
 }
 
 /// Lines typed by the user become messages to the lead.
-fn listen(app: &Arc<App>) {
+fn listen(app: &Arc<App>, page: Option<String>) {
     if !std::io::stdin().is_terminal() {
         return;
     }
     let app = app.clone();
     std::thread::spawn(move || {
         for line in std::io::stdin().lines().map_while(Result::ok) {
-            if !line.trim().is_empty() && !oauth::offer(&line) {
+            if line.trim().is_empty() {
+                if let Some(page) = &page {
+                    web::open(page);
+                }
+            } else if !oauth::offer(&line) {
+                events::record("message", "", json!({"text": line.trim(), "to": ""}));
                 run::add_wish(&app, line.trim());
-                ui::status("Message passed on");
+                ui::hint("Message passed on");
             }
         }
     });
+}
+
+/// Shows the run of this folder in the browser: the one at work, or what the latest has left.
+fn view(options: &Options, config: Config) -> Res<ExitCode> {
+    let container = docker::running(&config.root);
+    let working = match &container {
+        Some(name) => Some(docker::page(name).ok_or("this run has no page")?),
+        None => web::elsewhere(&run::latest(&config.dir("runs"))?.0),
+    };
+    if let Some(page) = working {
+        println!("{page}");
+        web::open(&page);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let (run, state) = run::latest(&config.dir("runs"))?;
+    let app = build(options, config, run, state)?;
+    let page = web::start(&app, false)?;
+    println!("{page}");
+    ui::hint("This is the latest run; it is not at work. Ctrl+C closes the page.");
+    web::open(&page);
+    sys::catch_interrupts();
+    while !sys::interrupted() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Starts the page of the run at work and tells how to get there.
+fn offer_page(app: &Arc<App>, open: bool) -> Option<String> {
+    let given = std::env::var_os(docker::WEB).is_some();
+    // From an unknown container nobody could reach it.
+    if app.config.get("web") == false || (docker::inside() && !given) {
+        return None;
+    }
+    let page = match web::start(app, true) {
+        Ok(page) => page,
+        Err(error) => {
+            ui::warn(&format!("There is no page in the browser: {error}"));
+            return None;
+        }
+    };
+    // Outside, the other doordie has told the user already.
+    if !given {
+        ui::page(&page);
+        if std::io::stdin().is_terminal() {
+            ui::hint(
+                "Press Enter to open it, or type a message for the lead and press Enter.\nCtrl+C stops the run.\n",
+            );
+        }
+        if open {
+            web::open(&page);
+        }
+    }
+    Some(page)
 }
 
 fn start(mut options: Options) -> Res<ExitCode> {
@@ -535,6 +622,9 @@ fn start(mut options: Options) -> Res<ExitCode> {
             (None, None) => run::print_status(&config.dir("runs")),
         };
     }
+    if options.web && options.task.is_empty() && !options.resume {
+        return view(&options, config);
+    }
     oauth::set_attended(docker::attended());
     if let Some(warning) = config.misnamed_mcp() {
         ui::warn(&warning);
@@ -563,11 +653,27 @@ fn start(mut options: Options) -> Res<ExitCode> {
         return Ok(ExitCode::from(2));
     }
 
-    model_name(&options, &config)?;
-    let contained = config.get("docker") != false && !options.no_docker;
+    let model = model_name(&options, &config)?;
+    let contained = docker::inside() || (config.get("docker") != false && !options.no_docker);
+    let api = api(&config);
+    let task = if options.resume && options.task.is_empty() {
+        text(&run::latest(&runs)?.1["task"])
+    } else {
+        options.task.clone()
+    };
+    let setup = preflight::rows(&config, &api, &model, &task, contained);
+    if !docker::started_by_us() {
+        docker::refuse_second(&root)?;
+        ui::table(&format!("doordie {VERSION}"), &setup);
+        // Without a given agent, the evaluator builds a team that uses the default model.
+        let first = options.agent.as_deref().unwrap_or("");
+        let agents = [first, if options.no_eval { first } else { EVALUATOR }];
+        preflight::check(&config, &api, &model, &agents)?;
+    }
     if contained && !docker::inside() {
         let args = arguments(&options);
-        if let docker::Start::Done(code) = docker::start(&config, &outside, &args, options.detach)?
+        if let docker::Start::Done(code) =
+            docker::start(&config, &outside, &args, options.detach, options.web)?
         {
             return Ok(code);
         }
@@ -576,7 +682,12 @@ fn start(mut options: Options) -> Res<ExitCode> {
     }
 
     for path in config.init(false)? {
-        ui::status(&format!("Created {}; it is yours to edit", path.display()));
+        let folder = docker::folder(&root);
+        let path = path.strip_prefix(&root).unwrap_or(&path);
+        ui::hint(&format!(
+            "Created {}; it is yours to edit",
+            Path::new(&folder).join(path).display()
+        ));
     }
     let (run, state) = if options.resume {
         run::latest(&runs)?
@@ -608,40 +719,40 @@ fn start(mut options: Options) -> Res<ExitCode> {
         let next = if lock(&app.state)["lead"].is_string() { "work" } else { "intake" };
         lock(&app.state)["phase"] = next.into();
     }
+    lock(&app.state)["setup"] = json!(setup);
     app.save();
-    let limits = app.config.get("limits");
-    let limited = |key: &str| limits[key].as_f64().unwrap_or(0.0) > 0.0;
-    if !["rounds", "minutes", "cost_usd", "tokens"].into_iter().any(limited) {
-        ui::status("No limit is set, so this can take long and cost a lot; see --max-cost");
-    }
+    events::open(&app.run)?;
     sys::catch_interrupts();
-    listen(&app);
+    let page = offer_page(&app, options.web);
+    listen(&app, page);
     run::collect_messages(&app);
 
     let end = run::run(&app, !options.no_eval, options.resume);
     app.shut_down();
     let usage = app.usage_text();
-    let code = match end {
+    let (code, kind, message) = match end {
         Ok(End::Done(report)) => {
-            ui::status(&format!("Done. {usage}"));
+            ui::success(&format!("Done. {usage}"));
             let _ = writeln!(std::io::stdout(), "{report}");
-            0
+            (0, "done", report)
         }
         Ok(End::Rejected(reason)) => {
-            ui::warn(&format!(
-                "Rejected. {usage}\n{reason}\nGo on with: doordie --resume YOUR ANSWER"
-            ));
-            3
+            ui::error(&format!("Rejected. {usage}\n{reason}"));
+            ui::hint("Go on with: doordie --resume YOUR ANSWER");
+            (3, "rejected", reason)
         }
         Ok(End::Unfinished(reason)) => {
-            ui::warn(&format!("{reason}. {usage}\nGo on with: doordie --resume"));
-            4
+            ui::warn(&format!("{reason}. {usage}"));
+            ui::hint("Go on with: doordie --resume");
+            (4, "unfinished", reason)
         }
         Err(error) => {
-            ui::warn(&format!("{error}\n{usage}\nGo on with: doordie --resume"));
-            1
+            ui::error(&format!("{error}\n{usage}"));
+            ui::hint("Go on with: doordie --resume");
+            (1, "failed", error)
         }
     };
+    web::finish(kind, &message);
     Ok(ExitCode::from(code))
 }
 
@@ -655,7 +766,7 @@ fn main() -> ExitCode {
     };
     ui::init(options.verbosity);
     start(options).unwrap_or_else(|error| {
-        eprintln!("doordie: {error}");
+        ui::error(&error);
         ExitCode::FAILURE
     })
 }

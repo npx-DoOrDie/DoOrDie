@@ -64,7 +64,8 @@ These work from the same folder, at any time:
 
 | To | Run |
 | --- | --- |
-| Watch all agents | `npx doordie --logs` |
+| Watch and steer in the browser | `npx doordie --web` |
+| Watch in the terminal | `npx doordie --logs` |
 | See round, criteria, decisions, agents and usage | `npx doordie --status` |
 | Read the conversation of one agent | `npx doordie --transcript lead-1` |
 | Send a message to the lead | `npx doordie --send MESSAGE` |
@@ -85,6 +86,7 @@ Every run has a folder in `.agents/runs`:
 | --- | --- |
 | `state.json` | Phase, round, criteria, decisions, agents and usage |
 | `notes.md` | Notes that the agents share |
+| `events.jsonl` | Everything that happened, in order; the page in the browser shows it |
 | `agents/NAME.jsonl` | Conversation of one agent, one message per line |
 | `out/` | Output of commands and tools |
 

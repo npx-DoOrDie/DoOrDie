@@ -51,11 +51,13 @@ npx doordie --login linear
 
 The browser opens, you sign in, and the tokens are kept in `.agents/auth`. They renew themselves. `--logout linear` deletes them.
 
-If you stay at the terminal, a run asks by itself when a server wants a sign-in, also for a server the evaluator has just added. It waits up to five minutes.
+A run also asks by itself when a server wants a sign-in, even one that the evaluator has just added. It waits up to five minutes. In the terminal, the request stays at the end and other output waits; press Enter to open the page. In the [browser](./start#in-the-browser), the request is at the top. This works in Docker as well.
 
-**In a container or over SSH**, open the printed address on your own computer. At the end the browser shows a page that does not load. Copy its address and paste it into the terminal. Runs work in a container unless you switch that off, so this is the usual case; `--login` before the run spares you the copying.
+If nobody signs in, the agents go on without the server. The page in the browser then has a button to try again.
 
-Without a terminal, or with `--detach`, `doordie` never waits for a sign-in. It reports the server as not usable and goes on. `--login` also helps a run that is at work already.
+**Over SSH**, open the printed address on your own computer. At the end the browser shows a page that does not load. Copy its address and paste it into the terminal.
+
+Without a terminal and an open page, `doordie` never waits for a sign-in. It reports the server as not usable and goes on. `--login` also helps a run that is at work already.
 
 ### Servers that need a registered app
 

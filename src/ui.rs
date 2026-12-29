@@ -1,11 +1,33 @@
 //! Progress on standard error; standard output carries only the result.
 
-use crate::util::{clip, one_line};
+use crate::events;
+use crate::util::{clip, lock, one_line};
+use serde_json::{Value, json};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{IsTerminal, Write};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+const DIM: &str = "2";
+const BOLD: &str = "1";
+const GOOD: &str = "32";
+const BAD: &str = "31";
+const CALL: &str = "1;33";
+/// Colors of the agents' names. Red and yellow are left for what needs attention.
+const NAMES: [&str; 6] = ["36", "35", "34", "96", "95", "94"];
 
 static VERBOSITY: OnceLock<u8> = OnceLock::new();
 static COLOR: OnceLock<bool> = OnceLock::new();
+/// What the user is asked for, with the lines that have to wait until it is settled.
+static REQUEST: Mutex<Option<Request>> = Mutex::new(None);
+
+struct Request {
+    title: String,
+    url: String,
+    held: Vec<String>,
+}
 
 pub fn init(verbosity: u8) {
     let _ = VERBOSITY.set(verbosity);
@@ -22,46 +44,217 @@ fn level() -> u8 {
     VERBOSITY.get().copied().unwrap_or(1)
 }
 
-fn line(who: &str, style: &str, text: &str) {
+fn paint(style: &str, text: &str) -> String {
+    if color() && !text.is_empty() {
+        format!("\x1b[{style}m{text}\x1b[0m")
+    } else {
+        text.to_string()
+    }
+}
+
+/// Text from agents and servers must not be able to control the terminal.
+fn plain(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
+}
+
+fn write(text: &str) {
     // A closed terminal must not end the run, so write errors are ignored.
     let mut err = std::io::stderr().lock();
-    let _ = if COLOR.get() == Some(&true) {
-        writeln!(err, "\x1b[2m[{who}]\x1b[0m {style}{text}\x1b[0m")
-    } else {
-        writeln!(err, "[{who}] {text}")
-    };
+    let _ = writeln!(err, "{text}");
+    let _ = err.flush();
+}
+
+/// Prints a line, or keeps it while the user is asked for something and could miss that.
+fn line(text: String) {
+    match &mut *lock(&REQUEST) {
+        Some(request) => request.held.push(text),
+        None => write(&text),
+    }
+}
+
+/// A mark with a text; further lines of the text are indented below it.
+fn marked(style: &str, mark: &str, text: &str) -> String {
+    format!("{} {}", paint(style, mark), plain(text.trim_end()).replace('\n', "\n  "))
+}
+
+fn agent(who: &str, style: &str, text: &str) {
+    let mut hasher = DefaultHasher::new();
+    who.hash(&mut hasher);
+    let name = paint(NAMES[(hasher.finish() % NAMES.len() as u64) as usize], who);
+    let mut lines = plain(text).lines().map(|text| paint(style, text)).collect::<Vec<_>>();
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    line(format!("{name}  {}", lines.join("\n  ")));
 }
 
 /// Something an agent does.
 pub fn action(who: &str, text: &str) {
     if level() >= 1 {
-        let max = if level() >= 2 { 4000 } else { 200 };
-        line(who, "\x1b[36m", &one_line(text, max));
+        let max = if level() >= 2 { 4000 } else { 160 };
+        agent(who, DIM, &one_line(text, max));
     }
 }
 
 /// Something an agent says.
 pub fn speech(who: &str, text: &str) {
-    if level() >= 1 && !text.trim().is_empty() {
-        let max = if level() >= 2 { 100_000 } else { 1500 };
-        line(who, "", &clip(text.trim(), max, ""));
+    if text.trim().is_empty() {
+        return;
+    }
+    events::record("say", who, json!({"text": text.trim()}));
+    if level() >= 1 {
+        let max = if level() >= 2 { 100_000 } else { 600 };
+        agent(who, "", &clip(text.trim(), max, ""));
     }
 }
 
 /// Tool output, shown only with `--verbose`.
 pub fn detail(who: &str, text: &str) {
     if level() >= 2 {
-        line(who, "\x1b[2m", &clip(text, 4000, ""));
+        agent(who, DIM, &clip(text, 4000, ""));
     }
 }
 
 /// Progress of the run itself.
 pub fn status(text: &str) {
+    events::record("status", "", json!({"text": text}));
     if level() >= 1 {
-        line("doordie", "\x1b[1;33m", text);
+        line(marked(BOLD, "•", text));
+    }
+}
+
+/// The address of the page. It is not recorded, because it is the key to the run.
+pub fn page(url: &str) {
+    if level() >= 1 {
+        line(marked(BOLD, "•", &format!("Watch and steer it in the browser: {url}")));
+    }
+}
+
+/// Something that went as it should.
+pub fn success(text: &str) {
+    events::record("status", "", json!({"text": text}));
+    if level() >= 1 {
+        line(marked(GOOD, "✓", text));
+    }
+}
+
+/// Advice that matters only in the terminal.
+pub fn hint(text: &str) {
+    if level() >= 1 {
+        line(paint(DIM, &format!("  {}", plain(text).replace('\n', "\n  "))));
     }
 }
 
 pub fn warn(text: &str) {
-    line("doordie", "\x1b[31m", text);
+    events::record("warn", "", json!({"text": text}));
+    line(marked(CALL, "!", text));
+}
+
+pub fn error(text: &str) {
+    events::record("warn", "", json!({"text": text}));
+    line(marked(BAD, "✗", text));
+}
+
+/// Names with values, for example what a run starts with.
+pub fn table(title: &str, rows: &[(&str, String)]) {
+    if level() == 0 {
+        return;
+    }
+    let width = rows.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+    let mut out = format!("\n  {}\n\n", paint(BOLD, title));
+    for (name, value) in rows {
+        let below = format!("\n  {:width$}  ", "");
+        let value = plain(value).replace('\n', &below);
+        out += &format!("  {}  {value}\n", paint(DIM, &format!("{name:width$}")));
+    }
+    line(out);
+}
+
+/// Work that the user waits for. The line disappears when the work is over.
+pub struct Step {
+    over: Arc<AtomicBool>,
+    spinner: Option<JoinHandle<()>>,
+}
+
+pub fn step(text: &str) -> Step {
+    let over = Arc::new(AtomicBool::new(false));
+    let shown = level() >= 1 && color() && std::io::stderr().is_terminal();
+    let spinner = shown.then(|| {
+        let (over, text) = (over.clone(), plain(text));
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            for frame in "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".chars().cycle() {
+                let seconds = started.elapsed().as_secs();
+                let time = if seconds > 2 { format!(" {seconds} s") } else { String::new() };
+                let mut err = std::io::stderr().lock();
+                let _ = write!(err, "\r\x1b[2K\x1b[36m{frame}\x1b[0m {text}\x1b[2m{time}\x1b[0m");
+                let _ = err.flush();
+                drop(err);
+                if over.load(Ordering::Relaxed) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            let mut err = std::io::stderr().lock();
+            let _ = write!(err, "\r\x1b[2K");
+            let _ = err.flush();
+        })
+    });
+    Step { over, spinner }
+}
+
+impl Drop for Step {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Relaxed);
+        if let Some(spinner) = self.spinner.take() {
+            let _ = spinner.join();
+        }
+    }
+}
+
+/// As long as it lives, the user is asked to open a page and nothing else is printed.
+pub struct Ask;
+
+pub fn ask(title: &str, url: &str, help: &str) -> Ask {
+    let bell = if color() { "\x07" } else { "" };
+    let title = plain(title);
+    let mut request = lock(&REQUEST);
+    write(&format!(
+        "{bell}\n{} {}\n\n  {url}\n\n{}\n",
+        paint(CALL, "▲"),
+        paint(CALL, &title),
+        paint(DIM, &format!("  {}", help.replace('\n', "\n  "))),
+    ));
+    *request = Some(Request { title, url: url.to_string(), held: Vec::new() });
+    Ask
+}
+
+impl Drop for Ask {
+    fn drop(&mut self) {
+        let mut request = lock(&REQUEST);
+        for text in request.take().into_iter().flat_map(|request| request.held) {
+            write(&text);
+        }
+    }
+}
+
+/// An answer to what the user has just typed; it does not wait for the request to be settled.
+pub fn answer(text: &str) {
+    write(&marked(CALL, "!", text));
+}
+
+/// What the user is asked for at the moment, or null.
+pub fn request() -> Value {
+    lock(&REQUEST).as_ref().map_or(Value::Null, |r| json!({"title": r.title, "url": r.url}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agents_can_not_control_the_terminal() {
+        assert_eq!(plain("a\x1b[2Jb\r\n\tc\x07"), "a[2Jb\n\tc");
+        assert_eq!(marked(BAD, "✗", "one\ntwo\n"), "✗ one\n  two");
+    }
 }

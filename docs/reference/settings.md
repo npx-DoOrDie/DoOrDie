@@ -51,6 +51,7 @@
 | `model` | Used instead of `OPENAI_MODEL` |
 | `docker` | `false` works [without Docker](/guide/safety#without-docker) |
 | `docker_image` | Image instead of `richage/doordie` in the version of the program |
+| `web` | `false` starts no [page in the browser](/guide/start#in-the-browser) |
 | `vision_model` | Used by the `view` tool |
 | `request` | JSON merged into every API request, for example `{"temperature": 0}` |
 | `shell` | Program and arguments of the shell, for example `["zsh", "-c"]` |

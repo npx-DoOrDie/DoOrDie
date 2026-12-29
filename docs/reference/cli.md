@@ -44,6 +44,7 @@ If the task is only a URL, [the text there is the task](/guide/tasks#keep-the-ta
 
 | Option | Meaning |
 | --- | --- |
+| `--web` | Open it [in the browser](/guide/start#in-the-browser); before a task, open it from the start |
 | `--logs` | Show what the agents do, in Docker only; <kbd>Ctrl</kbd>+<kbd>C</kbd> leaves the run working |
 | `--status` | Show state, criteria, decisions, agents and usage |
 | `--transcript ID` | Show the whole conversation of an agent, for example `evaluator-1` |
@@ -56,11 +57,11 @@ Variables that are set already win over `.env`.
 
 | Variable | Meaning |
 | --- | --- |
-| `OPENAI_BASE_URL` | Address of the API, `https://api.openai.com/v1` by default |
+| `OPENAI_BASE_URL` | Address of the API, `https://openrouter.ai/api/v1` by default |
 | `OPENAI_API_KEY` | Key, may be missing for local servers |
-| `OPENAI_MODEL` | Model for all agents |
+| `OPENAI_MODEL` | Model for all agents, `openrouter/free` by default; required with another address |
 | `OPENAI_MODEL_MODALITIES_TEXT_IMAGE_AUDIO_VIDEO` | Model for the `view` tool |
-| `BROWSER` | Program that opens the sign-in page |
+| `BROWSER` | Program that opens pages |
 | `NO_COLOR` | Switches colors off |
 
 ## Exit codes

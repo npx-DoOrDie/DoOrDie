@@ -3,8 +3,14 @@
 use crate::util::one_line;
 use serde_json::{Value, json};
 use std::time::Duration;
+use ureq::Timeout;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Used when the user names no other API. The model belongs to it and fits no other one.
+pub const DEFAULT_URL: &str = "https://openrouter.ai/api/v1";
+pub const DEFAULT_MODEL: &str = "openrouter/free";
+/// Where the user gets a key for it.
+pub const DEFAULT_KEYS: &str = "https://openrouter.ai/keys";
 
 pub fn http() -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
@@ -29,6 +35,7 @@ pub fn http() -> ureq::Agent {
         .into()
 }
 
+#[derive(Clone)]
 pub struct Llm {
     pub http: ureq::Agent,
     pub base_url: String,
@@ -39,14 +46,22 @@ pub struct Llm {
 pub enum Failure {
     /// Worth another try, after the given delay if the server named one.
     Retry(String, Option<Duration>),
+    /// There was no connection. A run waits for it to come back.
+    Offline(String),
     /// The conversation does not fit the model.
     TooLong(String),
     Fatal(String),
+    /// The API refused the request with this status; the same request won't do better later.
+    Refused(u16, String),
 }
 
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let (Self::Retry(text, _) | Self::TooLong(text) | Self::Fatal(text)) = self;
+        let (Self::Retry(text, _)
+        | Self::Offline(text)
+        | Self::TooLong(text)
+        | Self::Fatal(text)
+        | Self::Refused(_, text)) = self;
         f.write_str(text)
     }
 }
@@ -77,6 +92,11 @@ impl Llm {
         let mut response = match request.send(body.to_string()) {
             Err(ureq::Error::BadUri(e)) => {
                 return Err(Failure::Fatal(format!("OPENAI_BASE_URL: {e}")));
+            }
+            Err(error @ ureq::Error::Timeout(Timeout::Resolve | Timeout::Connect))
+            | Err(error @ (ureq::Error::HostNotFound | ureq::Error::ConnectionFailed))
+            | Err(error @ (ureq::Error::Io(_) | ureq::Error::Tls(_))) => {
+                return Err(Failure::Offline(format!("{url}: {error}")));
             }
             other => other.map_err(retry)?,
         };
@@ -116,7 +136,7 @@ fn parse(status: u16, wait: Option<Duration>, body: &str) -> Result<Reply, Failu
         return Err(if too_long {
             Failure::TooLong(detail)
         } else if matches!(code, 400..=407 | 410..=424 | 426..=428) {
-            Failure::Fatal(detail)
+            Failure::Refused(code, detail)
         } else {
             Failure::Retry(detail, wait)
         });
@@ -164,10 +184,11 @@ mod tests {
             Ok(_) => "ok",
             Err(Failure::Retry(..)) => "retry",
             Err(Failure::TooLong(_)) => "long",
-            Err(Failure::Fatal(_)) => "fatal",
+            Err(Failure::Refused(..)) => "refused",
+            Err(_) => "other",
         };
-        assert_eq!(kind(401, "{}"), "fatal");
-        assert_eq!(kind(402, r#"{"error":{"message":"no credits"}}"#), "fatal");
+        assert_eq!(kind(401, "{}"), "refused");
+        assert_eq!(kind(402, r#"{"error":{"message":"no credits"}}"#), "refused");
         assert_eq!(kind(429, "{}"), "retry");
         assert_eq!(kind(502, "<html>"), "retry");
         assert_eq!(kind(200, ""), "retry");

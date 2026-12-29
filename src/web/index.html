@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>doordie</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" type="module"></script>
+</head>
+<body>
+<header>
+  <img src="/icon.svg" alt="" width="24" height="24">
+  <h1 id="headline" aria-live="polite">Connecting…</h1>
+  <svg id="pulse" viewBox="0 0 120 24" preserveAspectRatio="none" role="img" aria-label="Activity of the last two minutes"><polyline points="0,22 120,22"/></svg>
+  <span id="usage"></span>
+  <button id="theme" type="button"></button>
+  <button id="stop" type="button" class="danger" hidden>Stop</button>
+</header>
+<div id="notices" aria-live="assertive"></div>
+<nav aria-label="Views">
+  <div id="views"></div>
+  <h2>Agents</h2>
+  <div id="agents"></div>
+</nav>
+<main>
+  <section id="activity">
+    <div class="bar">
+      <h2 id="title"></h2>
+      <button id="stop-agent" type="button" class="danger" hidden>Stop agent</button>
+      <input id="filter" type="search" placeholder="Filter" aria-label="Filter the activity" autocomplete="off">
+    </div>
+    <div id="feed" tabindex="0">
+      <button id="earlier" type="button" hidden>Show earlier activity</button>
+      <div id="entries"></div>
+      <p id="empty">Nothing has happened yet.</p>
+    </div>
+    <button id="latest" type="button" hidden>Latest ↓</button>
+    <form id="composer">
+      <textarea id="message" rows="1" aria-describedby="note"></textarea>
+      <button type="submit">Send</button>
+      <p id="note"></p>
+    </form>
+  </section>
+  <section id="overview" hidden></section>
+  <section id="files" hidden>
+    <div class="bar">
+      <select id="file" aria-label="File"></select>
+      <span id="saved" aria-live="polite"></span>
+      <button id="save" type="button">Save</button>
+    </div>
+    <textarea id="editor" spellcheck="false" aria-label="Content of the file"></textarea>
+    <p class="hint">Agents that start from now on use the new version. The evaluator and doordie.json are read when a run starts or resumes.</p>
+  </section>
+</main>
+</body>
+</html>
