@@ -78,6 +78,7 @@ mod imp {
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
     /// A console that nobody sees. Without any, every program started later would open one.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const HANDLE_FLAG_INHERIT: u32 = 1;
     const STD_ERROR_HANDLE: u32 = -12i32 as u32;
 
     #[link(name = "kernel32")]
@@ -87,6 +88,7 @@ mod imp {
             add: i32,
         ) -> i32;
         fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+        fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
         fn GetConsoleScreenBufferInfo(console: *mut std::ffi::c_void, info: *mut [i16; 11]) -> i32;
     }
 
@@ -113,6 +115,11 @@ mod imp {
 
     /// Lets a process live on when this one and its terminal are gone.
     pub fn detach(command: &mut Command) {
+        // Windows passes on every handle that can be inherited, not only those meant for the
+        // process. Whoever reads the output of this one would wait for the end of the other.
+        for which in [-10i32, -11, -12] {
+            unsafe { SetHandleInformation(GetStdHandle(which as u32), HANDLE_FLAG_INHERIT, 0) };
+        }
         command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
 
